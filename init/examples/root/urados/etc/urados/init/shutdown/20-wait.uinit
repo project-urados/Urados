@@ -1,0 +1,8 @@
+# Shutdown step 2: give the processes up to 5 seconds to exit on their own.
+#
+# Counted: every process with a command line, except PID 1, this shell, and its
+# parent (the runner). Zombies and kernel threads have no command line.
+# If any remain after 5 seconds, this unit fails and the shutdown goes on to
+# unmount. uinit allows 10 seconds for the whole shutdown, so the time is kept short.
+log waiting up to 5 seconds for processes to exit
+exec -- /bin/sh -c 'i=0; while [ "$i" -lt 5 ]; do n=0; cd /proc; for p in [0-9]*; do if [ "$p" -le 1 ] || [ "$p" = "$$" ] || [ "$p" = "$PPID" ]; then continue; fi; if [ -n "$(cat /proc/$p/cmdline 2>/dev/null)" ]; then n=$((n+1)); fi; done; if [ "$n" -eq 0 ]; then exit 0; fi; sleep 1; i=$((i+1)); done; echo "processes still running after 5 seconds" >&2; exit 1'

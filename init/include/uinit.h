@@ -17,12 +17,23 @@
 #define URADOS_UINIT_H
 
 #include <limits.h>
+#include <signal.h>
 #include <stddef.h>
 #include <sys/types.h>
 
 /* Config paths, relative to the root. */
 #define UINIT_ID_PATH    "/urados/etc/urados/init/id"
 #define UINIT_ENTRY_PATH "/urados/etc/urados/init/hw/init.uinit"
+#define UINIT_SHUTDOWN_PATH "/urados/etc/urados/init/shutdown"
+
+/*
+ * Shutdown. The shutdown tool signals PID 1: SIGUSR1 powers off, SIGUSR2 reboots.
+ * The shutdown units get UINIT_SHUTDOWN_TIMEOUT seconds in total; after that
+ * uinit calls reboot(2) whether they have finished or not.
+ */
+#define UINIT_SIG_POWEROFF     SIGUSR1
+#define UINIT_SIG_REBOOT       SIGUSR2
+#define UINIT_SHUTDOWN_TIMEOUT 10
 
 #define UINIT_MAX_DEPTH          16        /* nesting limit for import and run */
 #define UINIT_MAX_FILE           (256 * 1024) /* largest unit file accepted */
@@ -174,7 +185,24 @@ int uinit_run_unit(struct uinit_ctx *ctx, const char *path);
 int uinit_exec_run(const struct uinit_exec *e, struct uinit_status *st,
                    char *err, size_t errlen);
 int uinit_status_exit_code(const struct uinit_status *st);
-void uinit_supervise(void) __attribute__((noreturn));
+
+/*
+ * pid1.c: PID 1 signal handling, the shutdown sequence, and supervision.
+ *
+ * uinit_pid1_signals() must run before the boot, so a shutdown request that
+ * arrives during the boot is remembered and acted on once supervision starts.
+ *
+ * uinit_supervise() does not return on a device: the kernel ends the system.
+ * In a staged root (--root) it returns 0 after a shutdown request.
+ *
+ * uinit_check_shutdown() parses every shutdown unit without running it.
+ */
+void uinit_pid1_signals(void);
+int uinit_shutdown_pending(void);
+void uinit_track_child(pid_t pid);       /* a process a boot unit started */
+void uinit_untrack_child(pid_t pid);     /* called when that process is reaped */
+void uinit_supervise(struct uinit_ctx *ctx);
+int uinit_check_shutdown(const struct uinit_ctx *ctx);
 
 /* attr.c */
 int uinit_lookup_uid(const char *s, uid_t *out, char *err, size_t errlen);

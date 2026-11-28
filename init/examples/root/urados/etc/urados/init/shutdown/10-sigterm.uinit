@@ -1,0 +1,9 @@
+# Shutdown step 1: ask every process to exit with SIGTERM.
+#
+# Left alone:
+#   PID 1           uinit. It ignores SIGTERM, but it is skipped anyway.
+#   kernel threads  they have no command line, so they are skipped.
+#   this shell      and its parent, the shutdown runner.
+# /bin/kill sends each signal; the loop itself is a shell script.
+log sending SIGTERM to all processes except PID 1
+exec -- /bin/sh -c 'cd /proc && for p in [0-9]*; do if [ "$p" -le 1 ] || [ "$p" = "$$" ] || [ "$p" = "$PPID" ]; then continue; fi; if [ -z "$(cat /proc/$p/cmdline 2>/dev/null)" ]; then continue; fi; /bin/kill -s TERM "$p" 2>/dev/null; done; exit 0'

@@ -503,6 +503,193 @@ fi
 sudo -n pkill -KILL -f "uinit --root $R" 2>/dev/null || true
 wait "$UPID" 2>/dev/null || true
 
+# Shutdown. Staged roots never call reboot(2), so these tests can run uinit as
+# PID 1 in a private PID and mount namespace without touching the host.
+echo "== shutdown"
+# shut NAME: writes stdin to a shutdown unit under the current staging root.
+shut() {
+    mkdir -p "$R/urados/etc/urados/init/shutdown"
+    cat > "$R/urados/etc/urados/init/shutdown/$1"
+}
+
+stage shutcheck
+put init.uinit <<'EOF'
+log ok
+EOF
+shut 10-bad.uinit <<'EOF'
+frobnicate now
+EOF
+expect_rc "a bad shutdown unit fails --check" 1 "$U" --root "$R" --check
+expect_log "--check names the bad shutdown unit" "shutdown/10-bad.uinit:1:"
+
+stage shutempty
+put init.uinit <<'EOF'
+log ok
+EOF
+expect_rc "no shutdown directory is fine for --check" 0 "$U" --root "$R" --check
+
+expect_rc "the shutdown tool refuses when PID 1 is not uinit" 1 "$B/shutdown" -r
+expect_log "the shutdown tool says why it refused" "PID 1 is not uinit"
+expect_rc "the shutdown tool rejects unknown options" 2 "$B/shutdown" -x
+
+# pid1_boot NAME MARKER: runs uinit as PID 1 in a new PID and mount namespace on
+# $R, and waits until its log shows MARKER. Sets UPID (the wrapper process) and
+# PID1 (uinit's pid on the host).
+pid1_boot() {
+    rm -f "$T/$1.log"
+    sudo -n unshare -fp --mount-proc "$U" --root "$R" >"$T/$1.log" 2>&1 &
+    UPID=$!
+    i=0
+    while ! grep -q -- "$2" "$T/$1.log" 2>/dev/null && [ $i -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    PID1=$(sudo -n pgrep -f -- "^$U --root $R\$" | head -n 1 || true)
+}
+
+# pid1_wait: waits up to 30 seconds for uinit to end, then kills it. Sets RC.
+pid1_wait() {
+    i=0
+    while [ -n "$PID1" ] && sudo -n kill -0 "$PID1" 2>/dev/null && [ $i -lt 300 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if [ -n "$PID1" ] && sudo -n kill -0 "$PID1" 2>/dev/null; then
+        sudo -n kill -KILL "$PID1" 2>/dev/null || true
+    fi
+    RC=0
+    wait "$UPID" 2>/dev/null || RC=$?
+}
+
+# shutdown_tool ARGS...: runs the shutdown tool inside uinit's PID namespace.
+shutdown_tool() {
+    TOOL_RC=0
+    sudo -n nsenter -t "$PID1" -p -m -- "$B/shutdown" "$@" >"$T/tool.log" 2>&1 || TOOL_RC=$?
+    expect_eq "the shutdown tool runs inside uinit's namespace" 0 "$TOOL_RC"
+}
+
+stage poweroff
+put init.uinit <<'EOF'
+spawn -- /bin/sleep 300
+log booted
+EOF
+shut 10-first.uinit <<EOF
+exec -- /bin/sh -c "echo first >> '$T/order.txt'"
+EOF
+shut 15-fail.uinit <<'EOF'
+exec -- /bin/false
+EOF
+shut 20-second.uinit <<EOF
+exec -- /bin/sh -c "echo second >> '$T/order.txt'"
+EOF
+rm -f "$T/order.txt"
+pid1_boot poweroff booted
+START=$(date +%s)
+shutdown_tool
+pid1_wait
+ELAPSED=$(( $(date +%s) - START ))
+cp "$T/poweroff.log" "$T/last.log"
+expect_eq "power off by the shutdown tool ends uinit with status 0 (staged)" 0 "$RC"
+expect_log "the power off request is logged" "power off requested"
+expect_log "the boot's spawned process gets SIGTERM" "sent SIGTERM to 1 boot process"
+expect_log "a failing shutdown unit is reported" "15-fail.uinit failed"
+expect_log "a failing shutdown unit makes the shutdown report errors" "finished with errors"
+expect_log "the staged root does not call reboot" "staged root: not calling reboot"
+expect_eq "shutdown units run in name order and a failure does not stop them" "first
+second" "$(cat "$T/order.txt" 2>/dev/null)"
+if [ "$ELAPSED" -le 10 ]; then ok "power off finishes within 10 seconds"; else bad "power off finishes within 10 seconds (took ${ELAPSED}s)"; fi
+
+stage reboot
+put init.uinit <<'EOF'
+log booted
+EOF
+pid1_boot reboot booted
+START=$(date +%s)
+shutdown_tool -r
+pid1_wait
+ELAPSED=$(( $(date +%s) - START ))
+cp "$T/reboot.log" "$T/last.log"
+expect_eq "reboot by the shutdown tool ends uinit with status 0 (staged)" 0 "$RC"
+expect_log "the reboot request is logged" "reboot requested"
+if [ "$ELAPSED" -le 10 ]; then ok "reboot finishes within 10 seconds"; else bad "reboot finishes within 10 seconds (took ${ELAPSED}s)"; fi
+
+stage pid1term
+put init.uinit <<'EOF'
+log booted
+EOF
+pid1_boot pid1term booted
+sudo -n kill -TERM "$PID1" 2>/dev/null || true
+sleep 1
+if sudo -n kill -0 "$PID1" 2>/dev/null; then
+    ok "SIGTERM does not stop PID 1"
+else
+    bad "SIGTERM does not stop PID 1"
+fi
+sudo -n kill -USR1 "$PID1" 2>/dev/null || true
+pid1_wait
+
+stage blocked
+put init.uinit <<'EOF'
+log reached the blocking step
+exec -- /bin/sleep 300
+log never
+EOF
+pid1_boot blocked "reached the blocking step"
+START=$(date +%s)
+sudo -n kill -USR1 "$PID1" 2>/dev/null || true
+pid1_wait
+ELAPSED=$(( $(date +%s) - START ))
+cp "$T/blocked.log" "$T/last.log"
+expect_eq "a shutdown during a blocking command ends uinit with status 0 (staged)" 0 "$RC"
+expect_log "the blocking command is left to the shutdown" "left running: a shutdown was requested"
+expect_log "the blocking command gets SIGTERM" "sent SIGTERM to 1 boot process"
+expect_no_log "the step after the blocking command does not run" "never"
+if [ "$ELAPSED" -le 10 ]; then ok "a blocked boot is interrupted within 10 seconds"; else bad "a blocked boot is interrupted within 10 seconds (took ${ELAPSED}s)"; fi
+
+stage overrun
+put init.uinit <<'EOF'
+log booted
+EOF
+shut 10-slow.uinit <<'EOF'
+exec -- /bin/sleep 60
+EOF
+pid1_boot overrun booted
+START=$(date +%s)
+shutdown_tool
+pid1_wait
+ELAPSED=$(( $(date +%s) - START ))
+cp "$T/overrun.log" "$T/last.log"
+expect_log "a shutdown that overruns is reported" "did not finish within 10 seconds"
+if [ "$ELAPSED" -ge 9 ] && [ "$ELAPSED" -le 13 ]; then
+    ok "an overrunning shutdown ends uinit about 10 seconds after the request"
+else
+    bad "an overrunning shutdown ends uinit about 10 seconds after the request (took ${ELAPSED}s)"
+fi
+
+# The shipped shutdown units, copied into a staged root. They run in a private
+# namespace, so their unmount step cannot affect the host.
+stage shipped
+cp -r "$HERE/examples/root/urados/etc/urados/init/shutdown" "$R/urados/etc/urados/init/"
+put init.uinit <<'EOF'
+spawn -- /bin/sleep 300
+log booted
+EOF
+pid1_boot shipped booted
+START=$(date +%s)
+shutdown_tool
+pid1_wait
+ELAPSED=$(( $(date +%s) - START ))
+cp "$T/shipped.log" "$T/last.log"
+expect_eq "the shipped shutdown units finish with status 0 (staged)" 0 "$RC"
+expect_log "the shipped SIGTERM unit runs" "sending SIGTERM to all processes except PID 1"
+expect_log "the shipped wait unit runs" "waiting up to 5 seconds"
+expect_log "the shipped unmount unit syncs first" "syncing and unmounting file systems except /"
+expect_log "the boot's spawned process is stopped" "sent SIGTERM to 1 boot process"
+expect_no_log "the shipped units finish without errors" "finished with errors"
+if [ "$ELAPSED" -le 10 ]; then ok "the shipped shutdown finishes within 10 seconds"; else bad "the shipped shutdown finishes within 10 seconds (took ${ELAPSED}s)"; fi
+
+sudo -n pkill -KILL -f "^$U --root $R" 2>/dev/null || true
+
 echo
 echo "test_uinit: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

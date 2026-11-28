@@ -12,7 +12,10 @@
  * one of those ended the boot.
  *
  * As PID 1, uinit never exits. Exiting PID 1 panics the kernel, so after the
- * boot it reaps orphaned processes forever, and an exit request is only logged.
+ * boot it reaps orphaned processes until the shutdown tool asks for a shutdown.
+ * Then it stops the boot's processes, runs the shutdown units, and calls
+ * reboot(2). A staged root (--root) returns 0 instead of calling reboot(2).
+ * See pid1.c.
  */
 #include <limits.h>
 #include <stdio.h>
@@ -67,6 +70,10 @@ int main(int argc, char **argv)
     while (len > 0 && ctx.root[len - 1] == '/')
         ctx.root[--len] = '\0';
 
+    /* Installed before the boot, so a shutdown request during the boot is not lost. */
+    if (pid1 && !ctx.check_only)
+        uinit_pid1_signals();
+
     idpath = uinit_path_under(ctx.root, UINIT_ID_PATH);
     if (!idpath) {
         uinit_log("out of memory");
@@ -77,9 +84,13 @@ int main(int argc, char **argv)
     } else {
         uinit_log("starting %s %s (%s)", ctx.id.name, ctx.id.version, ctx.id.channel);
         if (uinit_run_unit(&ctx, UINIT_ENTRY_PATH) < 0) {
-            uinit_log("boot failed");
+            if (!uinit_shutdown_pending())
+                uinit_log("boot failed");
             rc = 1;
         }
+        /* --check also validates the shutdown units, which the boot does not run. */
+        if (ctx.check_only && uinit_check_shutdown(&ctx) < 0)
+            rc = 1;
     }
     free(idpath);
 
@@ -93,7 +104,12 @@ int main(int argc, char **argv)
     if (pid1 && !ctx.check_only) {
         if (rc)
             uinit_log("staying up as PID 1 to reap processes (status %d)", rc);
-        uinit_supervise();
+        uinit_supervise(&ctx);
+        /*
+         * Only a staged root gets here, after a completed shutdown. On a device
+         * the kernel ends the system. The boot's own failure, if any, was logged above.
+         */
+        return 0;
     }
     return rc;
 }

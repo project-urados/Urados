@@ -124,6 +124,12 @@ int uinit_run_unit(struct uinit_ctx *ctx, const char *path)
     for (i = 0; i < unit.nstmts; i++) {
         const struct uinit_stmt *st = &unit.stmts[i];
 
+        /* A shutdown request ends the boot at the next statement, so nothing new starts. */
+        if (uinit_shutdown_pending()) {
+            uinit_log("%s:%d: boot stopped by a shutdown request", path, st->line);
+            rc = -1;
+            break;
+        }
         if (run_stmt(ctx, path, st, err, sizeof err) == 0) {
             if (ctx->exit_requested)
                 break;

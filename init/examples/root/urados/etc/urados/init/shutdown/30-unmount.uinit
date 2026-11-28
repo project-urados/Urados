@@ -1,0 +1,10 @@
+# Shutdown step 3: write out all data, then unmount every file system except /.
+#
+# sync runs before any unmount, so buffered writes reach the disks first.
+# The root file system is never unmounted. The mount points come from
+# /proc/self/mounts, reversed so that a mount below another is unmounted first.
+# A mount that is still busy gets a lazy unmount. A failure is logged, and the
+# shutdown goes on.
+log syncing and unmounting file systems except /
+exec -- /bin/sync
+optional exec -- /bin/sh -c 'for m in $(cut -d " " -f 2 /proc/self/mounts | grep -v -x / | sort -r); do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || echo "cannot unmount $m" >&2; done; exit 0'

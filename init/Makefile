@@ -31,9 +31,9 @@ endif
 
 BUILD = build
 HDRS  = include/uinit.h
-SRCS  = src/main.c src/util.c src/config.c src/parse.c src/run.c src/exec.c src/attr.c src/mount.c
+SRCS  = src/main.c src/util.c src/config.c src/parse.c src/run.c src/exec.c src/attr.c src/mount.c src/pid1.c
 
-all: check-deps $(BUILD)/uinit
+all: check-deps $(BUILD)/uinit $(BUILD)/shutdown
 
 check-deps:
 	@command -v "$(PKG_CONFIG)" >/dev/null 2>&1 || { \
@@ -52,6 +52,10 @@ check-deps:
 
 $(BUILD)/uinit: check-deps $(SRCS) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
+
+# shutdown only signals PID 1, so it needs no library.
+$(BUILD)/shutdown: src/shutdown.c $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ src/shutdown.c
 
 $(BUILD):
 	mkdir -p $@

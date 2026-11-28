@@ -20,8 +20,8 @@
  *   -2  replace changed uinit's identity and then could not run the command.
  *       uinit cannot get back to root, so the caller must stop booting.
  *
- * spawned commands are reaped by uinit_supervise() when uinit is PID 1, and
- * otherwise by whichever process they are re-parented to.
+ * spawned commands are reaped by uinit_supervise() (pid1.c) when uinit is
+ * PID 1, and otherwise by whichever process they are re-parented to.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -418,14 +418,49 @@ static int exec_replace(struct plan *p, const struct uinit_exec *e, char *err, s
     return apply ? -2 : -1;
 }
 
+/*
+ * Waits for pid. Returns -1 when a shutdown request arrives first. The command
+ * is then left running, for the shutdown to stop.
+ *
+ * As PID 1, the request and SIGCHLD are blocked while the state is checked,
+ * and sigsuspend() waits with them unblocked. A request that arrives at any
+ * point is therefore either seen by the check or wakes the sigsuspend(), so it
+ * cannot be lost between the check and the wait. Other processes call waitpid()
+ * and retry on EINTR.
+ */
 static int wait_pid(pid_t pid, int *status)
 {
     pid_t r;
 
-    do {
-        r = waitpid(pid, status, 0);
-    } while (r < 0 && errno == EINTR);
-    return r < 0 ? -1 : 0;
+    if (getpid() != 1) {
+        do {
+            r = waitpid(pid, status, 0);
+        } while (r < 0 && errno == EINTR);
+        return r < 0 ? -1 : 0;
+    }
+
+    {
+        sigset_t block, old;
+
+        sigemptyset(&block);
+        sigaddset(&block, UINIT_SIG_POWEROFF);
+        sigaddset(&block, UINIT_SIG_REBOOT);
+        sigaddset(&block, SIGCHLD);
+        sigprocmask(SIG_BLOCK, &block, &old);
+        for (;;) {
+            r = waitpid(pid, status, WNOHANG);
+            if (r == pid || (r < 0 && errno != EINTR))
+                break;
+            if (uinit_shutdown_pending()) {
+                r = -1;
+                errno = EINTR;
+                break;
+            }
+            sigsuspend(&old);
+        }
+        sigprocmask(SIG_SETMASK, &old, NULL);
+    }
+    return r == pid ? 0 : -1;
 }
 
 int uinit_exec_run(const struct uinit_exec *e, struct uinit_status *st, char *err, size_t errlen)
@@ -439,8 +474,18 @@ int uinit_exec_run(const struct uinit_exec *e, struct uinit_status *st, char *er
     memset(st, 0, sizeof *st);
     if (make_plan(e, &p, err, errlen) < 0)
         return -1;
-    if (e->mode == UINIT_MODE_REPLACE)
-        return exec_replace(&p, e, err, errlen);
+    if (e->mode == UINIT_MODE_REPLACE) {
+        int rc = exec_replace(&p, e, err, errlen);
+
+        /*
+         * A failed replace has already reset the signal dispositions. Whether
+         * uinit carries on (-1) or stops the boot (-2), as PID 1 it must have
+         * its own handlers back, or a later shutdown request would kill it.
+         */
+        if (getpid() == 1)
+            uinit_pid1_signals();
+        return rc;
+    }
 
     /* The write end is close-on-exec, so a successful exec() closes it and read() returns 0. */
     if (pipe2(pfd, O_CLOEXEC) < 0) {
@@ -475,11 +520,18 @@ int uinit_exec_run(const struct uinit_exec *e, struct uinit_status *st, char *er
     }
 
     if (e->mode == UINIT_MODE_SPAWN) {
+        /* A shutdown sends SIGTERM to spawned processes (see pid1.c). */
+        uinit_track_child(pid);
         uinit_debug("spawned %s as pid %d", e->argv[0], (int)pid);
         return 0;
     }
     if (wait_pid(pid, &status) < 0) {
-        uinit_seterr(err, errlen, "waiting for %s: %s", e->argv[0], strerror(errno));
+        if (uinit_shutdown_pending()) {
+            /* The command keeps running. The shutdown sends it SIGTERM, and reaps it. */
+            uinit_track_child(pid);
+            uinit_seterr(err, errlen, "%s left running: a shutdown was requested", e->argv[0]);
+        } else
+            uinit_seterr(err, errlen, "waiting for %s: %s", e->argv[0], strerror(errno));
         return -1;
     }
     if (WIFEXITED(status)) {
@@ -502,16 +554,3 @@ int uinit_status_exit_code(const struct uinit_status *st)
     return st->sig ? 128 + st->sig : st->code;
 }
 
-/* Reaps every child, forever. PID 1 must never exit: that panics the kernel. */
-void uinit_supervise(void)
-{
-    for (;;) {
-        int status;
-        pid_t pid = waitpid(-1, &status, 0);
-
-        if (pid < 0 && errno == EINTR)
-            continue;
-        if (pid < 0)
-            sleep(1);       /* ECHILD: nothing to reap yet, so look again shortly */
-    }
-}
