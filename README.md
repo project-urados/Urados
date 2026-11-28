@@ -16,6 +16,10 @@ At runtime, each app gets its own Unix UID and a folder named after the app. Mod
 
 ![Uinit boot and unit execution flow](docs/images/uinit.png)
 
+## BIG NEWS
+
+Urados is officially scheduled for release sometime between late 2027 and early 2028!
+
 ## Status and scope
 
 Urados is intended to be used as a complete operating system, while other systems can adopt the components published as UOSS independently. This repository documents and implements the Urados application runtime and its supporting system components; it is not a general-purpose desktop package ecosystem. Device integration requires an administrator-managed trust directory and the `/urados` runtime layout. The staged `--root` mode used by tests is useful for development, but it is **not** a security boundary.
