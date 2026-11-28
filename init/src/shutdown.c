@@ -28,7 +28,7 @@ static void usage(FILE *f)
                "  -r   reboot\n");
 }
 
-/* 1 when PID 1 is uinit, 0 when it is something else, -1 when it cannot be read. */
+/* 1 when PID 1 is init, 0 when it is something else, -1 when it cannot be read. */
 static int pid1_is_uinit(void)
 {
     char comm[64];
@@ -39,7 +39,7 @@ static int pid1_is_uinit(void)
         return -1;
     if (fgets(comm, sizeof comm, f)) {
         comm[strcspn(comm, "\n")] = '\0';
-        ok = strcmp(comm, "uinit") == 0;
+        ok = strcmp(comm, "init") == 0;
     }
     fclose(f);
     return ok;
