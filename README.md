@@ -4,11 +4,12 @@ Urados is a full operating system built around a secure, native Linux applicatio
 
 The creators of Urados also offer selected parts of the operating system as open-source software under the name **Urados Open Source Software (UOSS)**. UOSS lets you integrate useful Urados components—such as package management, signing, application sandboxing, policy, and supporting system utilities—into another operating system or existing product without adopting the entire Urados OS. The availability and license of each component are defined by the component’s source repository and license.
 
-It provides two system components and three primary binaries:
+It provides three system components and four primary binaries:
 
 - `urdev` creates an app project, validates its manifest, generates signing material or a CSR, and builds a signed package.
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
+- `usysctl` supervises configured system services and provides a local command-line control interface.
 
 At runtime, each app gets its own Unix UID and a folder named after the app. Mode bits and UID-owned data homes isolate each app's runtime and persistent data by default. App names are restricted to `[a-z_][a-z0-9_-]*` (at most 32 bytes) so they are safe as both user names and ext4 file and folder names.
 
@@ -55,6 +56,7 @@ A failed verification or extraction does not replace the previous complete runti
 | `init/tests/` | Uinit parser, staged boot, identity, mount, and PID 1 tests. |
 | `init/examples/` | Example identity file and unit tree for `make -C init check-example`. |
 | `ipc/setup-ipc-user.sh` | Creates the optional group-owned IPC runtime directory. |
+| `usysctl/` | Independent XML-configured service supervisor and control client. |
 | `docs/APP-SANDBOX.md` | Detailed filesystem, permission, process, and migration model. |
 | `docs/CODE-SIGNING.md` | Publisher, CA operator, and device administrator signing workflow. |
 | `docs/BUILD.md` | Dependencies, build modes, tests, installation, and static Uinit linking. |
@@ -69,6 +71,7 @@ Urados is written in C11. Install the platform-specific development packages des
 make -j2              # package manager and Uinit
 make pkg_mgr -j2      # urpkg and urdev only
 make uinit -j2        # Uinit only
+make -C usysctl -j2   # usysctl service supervisor and client
 ```
 
 The resulting binaries are placed in:
@@ -76,6 +79,7 @@ The resulting binaries are placed in:
 - `pkg_mgr/build/urpkg` — device package manager
 - `pkg_mgr/build/urdev` — developer and publisher tool
 - `init/build/uinit` — init system
+- `usysctl/build/usysctl` — service supervisor and control client (built from `usysctl/`)
 
 To statically link one `pkg-config` library and its dependencies into Uinit only:
 
@@ -190,6 +194,7 @@ make -C init check-example
 - [Uinit init system](docs/UINIT.md)
 - [App filesystem and execution model](docs/APP-SANDBOX.md)
 - [X.509 package signing](docs/CODE-SIGNING.md)
+- [Service supervisor and control client](docs/SYSCTL.md)
 - [Package-manager lifecycle diagram](docs/images/flow.png)
 - [Uinit boot-flow diagram](docs/images/uinit.png)
 

@@ -1,9 +1,13 @@
 # Building Urados
 
-Urados contains two independently buildable native C components:
+The root build covers two independently buildable native C components:
 
 - **Package manager (`pkg_mgr/`)** — builds `urpkg` and `urdev`.
 - **Uinit (`init/`)** — builds the `uinit` init system.
+
+The repository also contains an independent service-management component:
+
+- **usysctl (`usysctl/`)** — builds the `usysctl` service supervisor and local control client.
 
 The repository root Makefile delegates to each component Makefile. A component target checks only that component's dependencies, so you can build Uinit without installing the package-manager libraries, or build the package manager without installing `libblkid`.
 
@@ -24,6 +28,9 @@ The package manager additionally requires development metadata and libraries for
 
 Uinit additionally requires the util-linux `libblkid` development package (`blkid`).
 
+`usysctl` requires the libxml2 development package (`libxml-2.0`). It has its
+own Makefile because it is not part of the root `make` targets.
+
 ### Debian or Ubuntu
 
 ```sh
@@ -40,6 +47,12 @@ If you only need Uinit:
 sudo apt install build-essential pkg-config libblkid-dev
 ```
 
+If you only need `usysctl`:
+
+```sh
+sudo apt install build-essential pkg-config libxml2-dev
+```
+
 ### Fedora or RHEL-like systems
 
 ```sh
@@ -53,6 +66,12 @@ If you only need Uinit:
 
 ```sh
 sudo dnf install gcc make pkgconf-pkg-config libblkid-devel
+```
+
+If you only need `usysctl`:
+
+```sh
+sudo dnf install gcc make pkgconf-pkg-config libxml2-devel
 ```
 
 Runtime libraries alone are not enough; the `pkg-config` files and development headers must also be installed.
@@ -81,6 +100,15 @@ The output files are:
 | `make` | all three binaries |
 
 The same commands can be run inside `pkg_mgr/` or `init/` when working on one component directly.
+
+Build `usysctl` from its component directory:
+
+```sh
+make -C usysctl
+```
+
+Its output is `usysctl/build/usysctl`. See [the usysctl guide](SYSCTL.md) for
+configuration, installation, service lifecycle, access control, and tests.
 
 ## Selective static linking for Uinit
 
@@ -152,3 +180,9 @@ make clean
 ```
 
 This removes both `pkg_mgr/build/` and `init/build/`. To clean one component only, use `make -C pkg_mgr clean` or `make -C init clean`.
+
+Clean `usysctl` separately with:
+
+```sh
+make -C usysctl clean
+```
