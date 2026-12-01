@@ -68,10 +68,10 @@ A failed verification or extraction does not replace the previous complete runti
 Urados is written in C11. Install the platform-specific development packages described in [`docs/BUILD.md`](docs/BUILD.md), then choose a build:
 
 ```sh
-make -j2              # package manager and Uinit
+make -j2              # package manager, Uinit, and usysctl
 make pkg_mgr -j2      # urpkg and urdev only
 make uinit -j2        # Uinit only
-make -C usysctl -j2   # usysctl service supervisor and client
+make usysctl -j2      # usysctl service supervisor and client only
 ```
 
 The resulting binaries are placed in:
@@ -87,7 +87,8 @@ To statically link one `pkg-config` library and its dependencies into Uinit only
 make uinit STATIC_LIB=blkid
 ```
 
-To install the tools using the top-level Makefile:
+The top-level Makefile also builds `usysctl` through `make usysctl`. To install
+all user-space binaries using the top-level Makefile:
 
 ```sh
 sudo make install

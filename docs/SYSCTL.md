@@ -6,27 +6,42 @@ It is independent of `urpkg` and Uinit: it does not install packages, provide ap
 
 ## Build and install
 
-Build from `usysctl/`:
+Build from the repository root:
 
 ```sh
-make
+make usysctl
 ```
 
-The binary is written to `usysctl/build/usysctl`. The component requires:
+This invokes the component Makefile and writes the binary to
+`usysctl/build/usysctl`. To build directly inside the component directory
+instead:
+
+```sh
+make -C usysctl
+```
+
+The component requires:
 
 - a C11 compiler and GNU Make;
 - `pkg-config`; and
 - the `libxml2` development package.
 
-Run its end-to-end test suite as an unprivileged user:
+Run the complete repository test target, including the `usysctl` suite, with:
 
 ```sh
 make test
 ```
 
+To run only the `usysctl` end-to-end test suite as an unprivileged user:
+
+```sh
+make -C usysctl test
+```
+
 The test creates a private configuration, socket, and fake services below `usysctl/.test-tmp/`; it does not use `/etc` or `/run`. Override the binary used by the test with `USYSCTL_BIN=/path/to/usysctl make test`.
 
-Install into a target filesystem or a normal host prefix with:
+Install all user-space binaries through the root Makefile into a target
+filesystem or normal host prefix with:
 
 ```sh
 sudo make install
@@ -34,7 +49,12 @@ sudo make install
 make install DESTDIR="$PWD/stage" PREFIX=/usr
 ```
 
-The default install prefix for this component is `/usr/local`, so the first command installs `/usr/local/bin/usysctl` unless `PREFIX` is changed. The daemon itself does not install a service-unit file; integrate its startup into the target's Uinit configuration or another boot mechanism.
+The root Makefile's default prefix is `/urados/local`, so the first command
+installs `usysctl` alongside `urpkg` and `urdev` under that prefix. To use the
+component Makefile directly, run `make -C usysctl install`; its default prefix
+is `/usr/local`. The daemon itself does not install a service-unit file;
+integrate its startup into the target's Uinit configuration or another boot
+mechanism.
 
 ## Runtime defaults
 

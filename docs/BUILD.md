@@ -28,8 +28,8 @@ The package manager additionally requires development metadata and libraries for
 
 Uinit additionally requires the util-linux `libblkid` development package (`blkid`).
 
-`usysctl` requires the libxml2 development package (`libxml-2.0`). It has its
-own Makefile because it is not part of the root `make` targets.
+`usysctl` requires the libxml2 development package (`libxml-2.0`). Its
+component Makefile is invoked by the root `make` targets.
 
 ### Debian or Ubuntu
 
@@ -89,6 +89,9 @@ make pkg_mgr -j2
 
 # Build only Uinit.
 make uinit -j2
+
+# Build only usysctl.
+make usysctl -j2
 ```
 
 The output files are:
@@ -97,18 +100,14 @@ The output files are:
 | --- | --- |
 | `make pkg_mgr` | `pkg_mgr/build/urpkg`, `pkg_mgr/build/urdev` |
 | `make uinit` | `init/build/uinit` |
-| `make` | all three binaries |
+| `make usysctl` | `usysctl/build/usysctl` |
+| `make` | all four binaries |
 
-The same commands can be run inside `pkg_mgr/` or `init/` when working on one component directly.
-
-Build `usysctl` from its component directory:
-
-```sh
-make -C usysctl
-```
-
-Its output is `usysctl/build/usysctl`. See [the usysctl guide](SYSCTL.md) for
-configuration, installation, service lifecycle, access control, and tests.
+The same commands can be run inside `pkg_mgr/` or `init/` when working on one
+component directly. The `usysctl` component can also be built directly with
+`make -C usysctl` when needed. Its output is `usysctl/build/usysctl`. See [the
+usysctl guide](SYSCTL.md) for configuration, installation, service lifecycle,
+access control, and tests.
 
 ## Selective static linking for Uinit
 
@@ -136,7 +135,13 @@ make uinit
 make test
 ```
 
-This builds the package manager, runs certificate tests, runs the extraction-limit test, and runs the staged end-to-end suite. The end-to-end suite requires passwordless `sudo` and the host's normal filesystem tools. Its staged root is under `pkg_mgr/build/test/root`; it does not intentionally modify the host's `/data` tree or account database.
+This builds the package manager and `usysctl`, runs the package-manager
+certificate, extraction-limit, and staged end-to-end suites, then runs the
+`usysctl` end-to-end suite. The package-manager end-to-end suite requires
+passwordless `sudo` and the host's normal filesystem tools. Its staged root is
+under `pkg_mgr/build/test/root`; it does not intentionally modify the host's
+`/data` tree or account database. The `usysctl` suite uses private configuration
+and socket paths.
 
 ### Uinit
 
@@ -179,10 +184,6 @@ Uinit is a boot component and does not have a generic `make install` destination
 make clean
 ```
 
-This removes both `pkg_mgr/build/` and `init/build/`. To clean one component only, use `make -C pkg_mgr clean` or `make -C init clean`.
-
-Clean `usysctl` separately with:
-
-```sh
-make -C usysctl clean
-```
+This removes `pkg_mgr/build/`, `init/build/`, and `usysctl/build/`. To clean one
+component only, use `make -C pkg_mgr clean`, `make -C init clean`, or
+`make -C usysctl clean`.
