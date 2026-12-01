@@ -62,7 +62,7 @@ Unless overridden on the command line, `usysctl` uses:
 
 | Item | Default |
 | --- | --- |
-| Configuration | `/etc/usysctl.d.xml` |
+| Configuration | `/data/system/etc/usysctl.d.xml` |
 | Control socket | `/run/usysctl/usysctl.sock` |
 | Stop timeout | 10 seconds per service |
 | Crash respawn delay | 2 seconds |
@@ -76,7 +76,7 @@ The socket's parent directory must exist and be writable by the account that sta
 Copy the tracked example and adapt it to the target:
 
 ```sh
-sudo install -D -m 0644 usysctl/examples/usysctl.d.xml /etc/usysctl.d.xml
+sudo install -D -m 0644 usysctl/examples/usysctl.d.xml /data/system/etc/usysctl.d.xml
 sudoedit /etc/usysctl.d.xml
 ```
 
