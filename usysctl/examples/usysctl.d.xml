@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  /etc/usysctl.d.xml - service definitions for usysctl.
+
+  <usysctl>
+    <service> one per managed program. Attributes:
+      name          unique identifier used on the command line (A-Za-z0-9._-)
+      exec          absolute path of the executable (required)
+      user, group   run as this account (daemon must be root)
+      log           absolute path; stdout and stderr are appended here
+                    (default: /dev/null)
+      autostart     yes|no  start when the daemon starts        (default no)
+      respawn       yes|no  restart after an unexpected exit    (default no)
+      stop_timeout  seconds between SIGTERM and SIGKILL, 1-600  (default 10)
+
+      <args>        arguments that are always passed. Words are split like a
+                    shell: whitespace separates them, '...' and "..." group
+                    them, and \ escapes one character.
+
+      <flag>        a switch that changes the arguments. Attributes:
+                      name     identifier used by "usysctl flag SVC NAME on|off"
+                      default  on|off, the state before anything is changed
+                    Children (each optional, at most one of each):
+                      <on>     arguments used while the flag is on
+                      <off>    arguments used while the flag is off
+                    Flags are appended after <args>, in document order.
+                    Changing a flag restarts a running service so it applies.
+  </usysctl>
+
+  Example: the first service below is started with
+     /usr/sbin/mydaemon --config /etc/mydaemon.conf --verbose --level 2
+  and after "usysctl flag mydaemon verbose off" it is started with
+     /usr/sbin/mydaemon --config /etc/mydaemon.conf --quiet
+-->
+<usysctl>
+  <service name="mydaemon"
+           exec="/usr/sbin/mydaemon"
+           user="mydaemon"
+           group="mydaemon"
+           log="/var/log/mydaemon.log"
+           autostart="yes"
+           respawn="yes"
+           stop_timeout="15">
+    <args>--config /etc/mydaemon.conf</args>
+    <flag name="verbose" default="on">
+      <on>--verbose --level 2</on>
+      <off>--quiet</off>
+    </flag>
+    <flag name="metrics" default="off">
+      <on>--metrics-port 9100</on>
+    </flag>
+  </service>
+
+  <service name="cache"
+           exec="/usr/bin/redis-server"
+           autostart="no"
+           respawn="yes">
+    <args>/etc/redis/cache.conf</args>
+    <flag name="persist" default="on">
+      <on>--appendonly yes</on>
+      <off>--appendonly no</off>
+    </flag>
+  </service>
+</usysctl>
