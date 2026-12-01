@@ -10,8 +10,8 @@
 #include <sys/types.h>
 #include <time.h>
 
-#define USYSCTL_VERSION              "1.0.0"
-#define USYSCTL_DEFAULT_CONFIG       "/etc/usysctl.d.xml"
+#define USYSCTL_VERSION              "0.1.2"
+#define USYSCTL_DEFAULT_CONFIG       "/data/system/etc/usysctl.d.xml"
 #define USYSCTL_DEFAULT_SOCKET       "/run/usysctl/usysctl.sock"
 #define USYSCTL_REQ_MAX              65536
 #define USYSCTL_NAME_MAX             64
