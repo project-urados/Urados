@@ -19,7 +19,7 @@ At runtime, each app gets its own Unix UID and a folder named after the app. Mod
 
 ## BIG NEWS
 
-Urados is officially scheduled for release sometime between late 2027 and early 2028!
+Urados is officially scheduled for release sometime between early and late 2027!
 
 ## Status and scope
 
