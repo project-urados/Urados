@@ -6,3 +6,4 @@ pkg_mgr/build/
 *.log
 init/build/
 usysctl/build/
+sys-fw-manager/build/
