@@ -39,7 +39,7 @@ static int pid1_is_uinit(void)
         return -1;
     if (fgets(comm, sizeof comm, f)) {
         comm[strcspn(comm, "\n")] = '\0';
-        ok = strcmp(comm, "init") == 0;
+        ok = strcmp(comm, "uinit") == 0;
     }
     fclose(f);
     return ok;
