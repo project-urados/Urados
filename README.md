@@ -11,6 +11,8 @@ It provides three system components and four primary binaries:
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
 - `usysctl` supervises configured system services and provides a local command-line control interface.
 
+A narrow exception exists for system apps, which run as root outside this sandbox. They are signed under a separate administrator-controlled trust root and must be installed with `urpkg install --system`; see [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
+
 At runtime, each app gets its own Unix UID and a folder named after the app. Mode bits and UID-owned data homes isolate each app's runtime and persistent data by default. App names are restricted to `[a-z_][a-z0-9_-]*` (at most 32 bytes) so they are safe as both user names and ext4 file and folder names.
 
 ![Urados package-manager lifecycle](docs/images/flow.png)

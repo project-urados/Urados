@@ -70,6 +70,11 @@
 #define PKG_SIG_FILE       "META-INF/CERT.SIG"
 #define PKG_CREATED_BY     "1.0 (Urados)"        /* Created-By header value */
 #define PKG_ARCHIVE_SUFFIX ".zip"             /* trusted archive: <app-name>.zip */
+#define PKG_SYSTEM_ARCHIVE_SUFFIX ".system.zip" /* trusted system app: <app-name>.system.zip */
+#define PKG_SYSTEM_KEYS_SUBDIR "/etc/urados/system-keys" /* CA roots allowed to sign system apps */
+#define PKG_SYSTEM_ENV     "URADOS_SYSTEM_APP" /* set in a system app's environment; marks its processes */
+#define PKG_SYSTEM_PATH    "/urados/bin/system:/urados/bin/user:/usr/local/sbin:" \
+                           "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 #define PKG_KEYS_SUBDIR    "/etc/urados/keys" /* administrator-installed X.509 CA roots */
 #define PKG_DATA_DIR       "/data"
 #define PKG_PROGS_DIR      "/data/app_progs"
@@ -89,6 +94,7 @@ typedef struct {
     char description[PKG_DESC_MAX + 1];
     char author[PKG_AUTHOR_MAX + 1];
     char entry[PKG_ENTRY_MAX + 1];   /* e.g. system_cache/app/bin/notes */
+    int system;                      /* <system>true</system>: runs as root, see PACKAGE-MANAGER.md */
 } pkg_manifest;
 
 typedef struct {
@@ -116,8 +122,9 @@ typedef struct {
 
 /* Options shared by the urpkg commands. */
 typedef struct {
-    const char *root;      /* "" for the device, or an absolute staging prefix */
-    const char *keys_dir;  /* PEM-encoded trusted X.509 CA certificates */
+    const char *root;            /* "" for the device, or an absolute staging prefix */
+    const char *keys_dir;        /* PEM-encoded trusted X.509 CA certificates (user apps) */
+    const char *system_keys_dir; /* CA roots that may sign system apps; never used for user apps */
 } pkg_opts;
 
 /* Options for the commands that stop a running app (stop, update, uninstall). */
@@ -197,10 +204,10 @@ int  pkg_pack(const char *dir, const char *out_zip, EVP_PKEY *key,
               char *err, size_t errlen);
 
 /* install.c (urpkg) */
-int  pkg_cmd_install(const char *source, const pkg_opts *o);
+int  pkg_cmd_install(const char *source, int system, const pkg_opts *o);
 int  pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o);
-int  pkg_cmd_verify(const char *zip, const pkg_opts *o);
-int  pkg_cmd_update(const char *source, const pkg_stop_opts *so, const pkg_opts *o);
+int  pkg_cmd_verify(const char *zip, int system, const pkg_opts *o);
+int  pkg_cmd_update(const char *source, const pkg_stop_opts *so, int system, const pkg_opts *o);
 int  pkg_cmd_stop(const char *name, const pkg_stop_opts *so, const pkg_opts *o);
 int  pkg_cmd_uninstall(const char *name, const pkg_stop_opts *so, const pkg_opts *o);
 

@@ -394,28 +394,110 @@ static void remove_account(const pkg_opts *o, const char *name)
     }
 }
 
-int pkg_cmd_verify(const char *zip, const pkg_opts *o)
+/* Archive file name of an app: <name>.zip, or <name>.system.zip for a system app. */
+static void archive_name_for(char *out, size_t outlen, const char *name, int system)
+{
+    snprintf(out, outlen, "%s%s", name,
+             system ? PKG_SYSTEM_ARCHIVE_SUFFIX : PKG_ARCHIVE_SUFFIX);
+}
+
+/*
+ * Verifies a package for one kind of app. A user app is checked only against the
+ * user CA roots and a system app only against the system CA roots, so a root
+ * trusted for user apps cannot produce a system app. The signed <system> flag
+ * must also match the requested kind: a package that declares a system app is
+ * refused unless --system is given, and --system is refused for a user package.
+ */
+static int verify_kind(const char *path, int system, const pkg_opts *o, pkg_verified *v,
+                       char *err, size_t errlen)
+{
+    const char *roots = system ? o->system_keys_dir : o->keys_dir;
+
+    if (pkg_verify(path, roots, v, err, errlen) != 0)
+        return -1;
+    if (system && !v->manifest.system) {
+        pkg_seterr(err, errlen, "package is not a system app: its manifest has no <system>true</system>");
+        pkg_verified_free(v);
+        return -1;
+    }
+    if (!system && v->manifest.system) {
+        pkg_seterr(err, errlen, "package declares <system>true</system>; install it with --system and a system CA root");
+        pkg_verified_free(v);
+        return -1;
+    }
+    return 0;
+}
+
+/*
+ * 1 when <name>.system.zip is installed, 0 when it is not, -1 when the package
+ * store cannot be read. Nothing is created or changed.
+ */
+static int system_app_installed(const pkg_opts *o, const char *name)
+{
+    char archive[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
+    struct stat st;
+    int data_fd, progs_fd, r;
+
+    archive_name_for(archive, sizeof(archive), name, 1);
+    data_fd = open_data_root(o, 0);
+    if (data_fd < 0)
+        return errno == ENOENT ? 0 : -1;
+    progs_fd = open_dir_at(data_fd, "app_progs");
+    if (progs_fd < 0)
+        r = errno == ENOENT ? 0 : -1;
+    else if (fstatat(progs_fd, archive, &st, AT_SYMLINK_NOFOLLOW) == 0)
+        r = 1;
+    else
+        r = errno == ENOENT ? 0 : -1;
+    if (progs_fd >= 0)
+        close(progs_fd);
+    close(data_fd);
+    return r;
+}
+
+/*
+ * 1 when a user or a system archive exists for name, 0 when neither does, and -1
+ * on error. A name belongs to at most one app, of either kind.
+ */
+static int any_archive_present(int progs_fd, const char *name)
+{
+    struct stat st;
+    int system;
+
+    for (system = 0; system < 2; system++) {
+        char archive[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
+
+        archive_name_for(archive, sizeof(archive), name, system);
+        if (fstatat(progs_fd, archive, &st, AT_SYMLINK_NOFOLLOW) == 0)
+            return 1;
+        if (errno != ENOENT)
+            return -1;
+    }
+    return 0;
+}
+
+int pkg_cmd_verify(const char *zip, int system, const pkg_opts *o)
 {
     char err[512] = "";
     pkg_verified v;
 
     memset(&v, 0, sizeof(v));
-    if (pkg_verify(zip, o->keys_dir, &v, err, sizeof(err)) != 0) {
+    if (verify_kind(zip, system, o, &v, err, sizeof(err)) != 0) {
         msg_err("%s", err);
         return 1;
     }
-    printf("OK %s %s, entry %s, %zu files\n", v.manifest.name, v.manifest.version,
-           v.manifest.entry, v.ndigests);
+    printf("OK %s %s%s, entry %s, %zu files\n", v.manifest.name, v.manifest.version,
+           system ? " (system app)" : "", v.manifest.entry, v.ndigests);
     pkg_verified_free(&v);
     return 0;
 }
 
-int pkg_cmd_install(const char *source, const pkg_opts *o)
+int pkg_cmd_install(const char *source, int system, const pkg_opts *o)
 {
     char err[512] = "";
     char progs_path[PKG_PATH_MAX];
     char stage_tmpl[PKG_PATH_MAX * 2];
-    char archive_name[PKG_NAME_MAX + sizeof(PKG_ARCHIVE_SUFFIX)];
+    char archive_name[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
     char name[PKG_NAME_MAX + 1] = "";
     char home[PKG_PATH_MAX];
     const char *stage_name = NULL;
@@ -477,25 +559,30 @@ int pkg_cmd_install(const char *source, const pkg_opts *o)
     }
     close(tfd);
 
-    if (pkg_verify(stage_tmpl, o->keys_dir, &v, err, sizeof(err)) != 0) {
+    if (verify_kind(stage_tmpl, system, o, &v, err, sizeof(err)) != 0) {
         msg_err("%s", err);
         goto out;
     }
     snprintf(name, sizeof(name), "%s", v.manifest.name);
-    snprintf(archive_name, sizeof(archive_name), "%s%s", name, PKG_ARCHIVE_SUFFIX);
+    archive_name_for(archive_name, sizeof(archive_name), name, system);
 
     app_lock_fd = lock_app_at(locks_fd, name, 1);
     if (app_lock_fd < 0) {
         msg_err("cannot lock app '%s' for installation: %s", name, strerror(errno));
         goto out;
     }
-    if (fstatat(progs_fd, archive_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-        msg_err("'%s' is already installed", name);
-        goto out;
-    }
-    if (errno != ENOENT) {
-        msg_err("cannot check for an existing package '%s': %s", name, strerror(errno));
-        goto out;
+    {
+        /* A name is taken by a user or a system app, so check both archives. */
+        int present = any_archive_present(progs_fd, name);
+
+        if (present > 0) {
+            msg_err("'%s' is already installed", name);
+            goto out;
+        }
+        if (present < 0) {
+            msg_err("cannot check for an existing package '%s': %s", name, strerror(errno));
+            goto out;
+        }
     }
     if (fstatat(appdata_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         msg_err("%s/%s already exists", PKG_APPDATA_DIR, name);
@@ -505,7 +592,7 @@ int pkg_cmd_install(const char *source, const pkg_opts *o)
         msg_err("a user named '%s' already exists", name);
         goto out;
     }
-    if (pkg_lookup_group(o->root, PKG_APP_GROUP, &usersgid) != 0) {
+    if (!system && pkg_lookup_group(o->root, PKG_APP_GROUP, &usersgid) != 0) {
         msg_err("group '%s' does not exist", PKG_APP_GROUP);
         goto out;
     }
@@ -524,6 +611,15 @@ int pkg_cmd_install(const char *source, const pkg_opts *o)
     if (fchownat(progs_fd, archive_name, 0, 0, AT_SYMLINK_NOFOLLOW) != 0 ||
         fchmodat(progs_fd, archive_name, 0600, 0) != 0) {
         msg_err("cannot secure the trusted copy: %s", strerror(errno));
+        goto out;
+    }
+
+    /* A system app has no account and no data home. It runs as root from its
+     * verified runtime tree, so the trusted copy is the whole installation. */
+    if (system) {
+        printf("installed system app %s %s: runs as root, with no account or data home\n",
+               name, v.manifest.version);
+        rc = 0;
         goto out;
     }
 
@@ -655,10 +751,187 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
     return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
 
+/*
+ * Runs a system app as root. A system app has no account, no data home and no
+ * sandbox: the process keeps root and is trusted exactly as far as the system CA
+ * root that signed it, which only the device administrator controls. It starts
+ * with a clean environment: PATH=PKG_SYSTEM_PATH and the marker
+ * PKG_SYSTEM_ENV=<name>, which stop, update and uninstall use to find its
+ * processes. No setuid, setgid or no_new_privs step is applied.
+ */
+static int run_system_entry(const pkg_opts *o, const char *name, const char *entry,
+                            int argc, char **argv)
+{
+    /* rundir is bounded by the directory name and an app name; the entry suffix is
+     * bounded by PKG_ENTRY_MAX, so path always fits. */
+    char rundir[sizeof(PKG_RUN_DIR) + PKG_NAME_MAX + 2];
+    char path[sizeof(rundir) + PKG_ENTRY_MAX + 2];
+    char marker[PKG_NAME_MAX + 32];
+    char *app_argv[PKG_ARGS_MAX + 2];
+    char *envp[4];
+    int n = 0, i, status = 0;
+    pid_t pid;
+
+    if (argc > PKG_ARGS_MAX) {
+        msg_err("too many arguments (max %d)", PKG_ARGS_MAX);
+        return -1;
+    }
+    snprintf(rundir, sizeof(rundir), "%s/%s", PKG_RUN_DIR, name);
+    snprintf(path, sizeof(path), "%s/%.*s", rundir, PKG_ENTRY_MAX,
+             entry + strlen(PKG_ENTRY_PREFIX));
+    snprintf(marker, sizeof(marker), "%s=%s", PKG_SYSTEM_ENV, name);
+    envp[0] = "PATH=" PKG_SYSTEM_PATH;
+    envp[1] = marker;
+    envp[2] = "LANG=C";
+    envp[3] = NULL;
+    app_argv[n++] = path;
+    for (i = 0; i < argc; i++)
+        app_argv[n++] = argv[i];
+    app_argv[n] = NULL;
+
+    pid = fork();
+    if (pid < 0) {
+        msg_err("fork failed: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        /* Staging only: enter the test root. The device root is already "/". */
+        if ((o->root[0] != '\0' && chroot(o->root) != 0) || chdir(rundir) != 0)
+            _exit(125);
+        umask(0022);
+        execve(path, app_argv, envp);
+        _exit(127);
+    }
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            msg_err("waitpid failed: %s", strerror(errno));
+            return -1;
+        }
+    }
+    if (WIFEXITED(status)) {
+        int code = WEXITSTATUS(status);
+
+        if (code == 125)
+            msg_err("could not start system app '%s' from %s", name, rundir);
+        else if (code == 127)
+            msg_err("cannot execute %s", entry);
+        return code;
+    }
+    return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+
+/*
+ * Starts an installed system app: verifies <name>.system.zip against the system
+ * CA roots, extracts it into a fresh /run/app/<name> tree, then runs it as root.
+ * Like user apps, the per-app lock is held while the app runs, so stop, update
+ * and uninstall wait for it.
+ */
+static int start_system_app(const pkg_opts *o, const char *name, int argc, char **argv)
+{
+    char err[512] = "";
+    char archive_name[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
+    char zip_fd_path[64], code_tmp_name[64] = "";
+    pkg_verified v;
+    struct stat st;
+    uid_t lu = 0;
+    gid_t lg = 0;
+    int data_fd = -1, progs_fd = -1, locks_fd = -1, lock_fd = -1, runtime_fd = -1;
+    int code_fd = -1, zip_fd = -1, code_tmp_created = 0;
+    int rc = 1;
+
+    memset(&v, 0, sizeof(v));
+    archive_name_for(archive_name, sizeof(archive_name), name, 1);
+    if (pkg_lookup_passwd(o->root, name, &lu, &lg) == 0) {
+        msg_err("'%s' has a user account; a name cannot be both a user app and a system app", name);
+        return 1;
+    }
+    data_fd = open_data_root(o, 0);
+    if (data_fd < 0) {
+        msg_err("cannot open the data directory: %s", strerror(errno));
+        goto out;
+    }
+    progs_fd = open_owned_at(data_fd, "app_progs", 0);
+    if (progs_fd < 0 || fstat(progs_fd, &st) != 0 || st.st_gid != 0 ||
+        (st.st_mode & 07777) != 0700) {
+        msg_err("%s is missing or has unsafe ownership/permissions", PKG_PROGS_DIR);
+        goto out;
+    }
+    locks_fd = open_owned_at(progs_fd, LOCKS_DIR, 0);
+    if (locks_fd < 0 || fstat(locks_fd, &st) != 0 || st.st_gid != 0 ||
+        (st.st_mode & 07777) != 0700) {
+        msg_err("per-app lock directory is missing or unsafe");
+        goto out;
+    }
+    lock_fd = lock_app_at(locks_fd, name, 0);
+    if (lock_fd < 0) {
+        msg_err("cannot lock app '%s' for start: %s", name, strerror(errno));
+        goto out;
+    }
+    zip_fd = openat(progs_fd, archive_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (zip_fd < 0 || fstat(zip_fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_uid != 0 || st.st_gid != 0 || (st.st_mode & 07777) != 0600) {
+        msg_err("trusted system archive is missing or has unsafe ownership/permissions");
+        goto out;
+    }
+    if (snprintf(zip_fd_path, sizeof(zip_fd_path), "/proc/self/fd/%d", zip_fd) >=
+        (int)sizeof(zip_fd_path)) {
+        msg_err("cannot construct pinned trusted archive path");
+        goto out;
+    }
+    if (verify_kind(zip_fd_path, 1, o, &v, err, sizeof(err)) != 0) {
+        msg_err("%s", err);
+        goto out;
+    }
+    if (strcmp(v.manifest.name, name) != 0) {
+        msg_err("the trusted copy is for '%s', not '%s'", v.manifest.name, name);
+        goto out;
+    }
+    runtime_fd = open_runtime_root(o);
+    if (runtime_fd < 0) {
+        msg_err("cannot open init-managed %s (expected root:root mode 0711): %s",
+                PKG_RUN_DIR, strerror(errno));
+        goto out;
+    }
+    code_fd = create_runtime_staging_dir(runtime_fd, 0, 0, code_tmp_name, sizeof(code_tmp_name));
+    if (code_fd < 0) {
+        msg_err("cannot create runtime staging directory: %s", strerror(errno));
+        goto out;
+    }
+    code_tmp_created = 1;
+    if (pkg_extract(zip_fd_path, code_fd, 0, 0, &v, err, sizeof(err)) != 0) {
+        msg_err("cannot extract the verified package to %s: %s", PKG_RUN_DIR, err);
+        goto out;
+    }
+    close(code_fd);
+    code_fd = -1;
+    if (publish_code_staging_dir(runtime_fd, code_tmp_name, name) != 0) {
+        msg_err("cannot atomically publish the runtime tree: %s", strerror(errno));
+        goto out;
+    }
+    code_tmp_created = 0;
+
+    rc = run_system_entry(o, name, v.manifest.entry, argc, argv);
+    if (rc < 0)
+        rc = 1;
+
+out:
+    if (code_fd >= 0) close(code_fd);
+    if (code_tmp_created && runtime_fd >= 0)
+        pkg_rm_entry_at(runtime_fd, code_tmp_name, 0);
+    if (zip_fd >= 0) close(zip_fd);
+    if (lock_fd >= 0) close(lock_fd);
+    if (runtime_fd >= 0) close(runtime_fd);
+    if (locks_fd >= 0) close(locks_fd);
+    if (progs_fd >= 0) close(progs_fd);
+    if (data_fd >= 0) close(data_fd);
+    pkg_verified_free(&v);
+    return rc;
+}
+
 int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
 {
     char err[512] = "";
-    char archive_name[PKG_NAME_MAX + sizeof(PKG_ARCHIVE_SUFFIX)];
+    char archive_name[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
     char zip_fd_path[64], code_tmp_name[64] = "";
     pkg_verified v;
     struct stat st;
@@ -675,6 +948,17 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
     if (!pkg_name_valid(name)) {
         msg_err("invalid package name '%s'", name);
         return 1;
+    }
+    {
+        /* A name with a system archive and no account is a system app. */
+        int sysr = system_app_installed(o, name);
+
+        if (sysr < 0) {
+            msg_err("cannot read the package store: %s", strerror(errno));
+            return 1;
+        }
+        if (sysr == 1)
+            return start_system_app(o, name, argc, argv);
     }
     if (pkg_lookup_passwd(o->root, name, &uid, &pgid) != 0) {
         msg_err("no app user '%s': install the package first", name);
@@ -721,7 +1005,7 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
         msg_err("cannot construct pinned trusted archive path");
         goto out;
     }
-    if (pkg_verify(zip_fd_path, o->keys_dir, &v, err, sizeof(err)) != 0) {
+    if (verify_kind(zip_fd_path, 0, o, &v, err, sizeof(err)) != 0) {
         msg_err("%s", err);
         goto out;
     }
@@ -878,10 +1162,69 @@ static int proc_is_app_process(pid_t pid, uid_t uid, const struct stat *rootst)
 }
 
 /*
- * Sends sig to every app process in the target root (sig 0 only counts them).
+ * True when pid lives in the target root and carries the PKG_SYSTEM_ENV=<name>
+ * marker in its environment. A system app runs as root, so it has no UID to match.
+ * Reading /proc/<pid>/environ needs root, which urpkg always has here. A zombie
+ * has an empty environment, so it never matches.
+ */
+static int proc_is_system_app(pid_t pid, const char *name, const struct stat *rootst)
+{
+    char path[64], marker[PKG_NAME_MAX + 32];
+    char *buf = NULL, *nb, *p;
+    struct stat st;
+    size_t len = 0;
+    int found = 0;
+    FILE *f;
+
+    /* Only root-owned processes can be system apps. A user app runs under its own
+     * UID, so it cannot pass as a system app by copying the marker. */
+    snprintf(path, sizeof(path), "/proc/%ld", (long)pid);
+    if (stat(path, &st) != 0 || st.st_uid != 0)
+        return 0;
+    snprintf(path, sizeof(path), "/proc/%ld/root", (long)pid);
+    if (stat(path, &st) != 0 || st.st_dev != rootst->st_dev || st.st_ino != rootst->st_ino)
+        return 0;
+    snprintf(path, sizeof(path), "/proc/%ld/environ", (long)pid);
+    f = fopen(path, "r");
+    if (!f)
+        return 0;
+    for (;;) {
+        char chunk[4096];
+        size_t n = fread(chunk, 1, sizeof(chunk), f);
+
+        if (n == 0)
+            break;
+        if (len + n > (1u << 20))
+            break; /* far beyond any real environment: ignore the rest */
+        nb = realloc(buf, len + n + 1);
+        if (!nb)
+            break;
+        buf = nb;
+        memcpy(buf + len, chunk, n);
+        len += n;
+        buf[len] = '\0';
+    }
+    fclose(f);
+    if (buf) {
+        snprintf(marker, sizeof(marker), "%s=%s", PKG_SYSTEM_ENV, name);
+        for (p = buf; p < buf + len; p += strlen(p) + 1) {
+            if (strcmp(p, marker) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(buf);
+    return found;
+}
+
+/*
+ * Sends sig to every process of the app in the target root (sig 0 only counts
+ * them). A user app matches by UID, a system app by its environment marker.
  * *count, when given, receives the number of live app processes seen.
  */
-static int signal_app_processes(const pkg_opts *o, uid_t uid, int sig, int *count)
+static int signal_app_processes(const pkg_opts *o, uid_t uid, const char *name, int system,
+                                int sig, int *count)
 {
     struct stat rootst;
     DIR *d;
@@ -906,7 +1249,9 @@ static int signal_app_processes(const pkg_opts *o, uid_t uid, int sig, int *coun
         if (errno != 0 || *end != '\0' || v > INT_MAX)
             continue;
         pid = (pid_t)v;
-        if (pid == self || !proc_is_app_process(pid, uid, &rootst))
+        if (pid == self ||
+            !(system ? proc_is_system_app(pid, name, &rootst)
+                     : proc_is_app_process(pid, uid, &rootst)))
             continue;
         n++;
         if (sig > 0 && kill(pid, sig) != 0 && errno != ESRCH)
@@ -928,7 +1273,7 @@ static int signal_app_processes(const pkg_opts *o, uid_t uid, int sig, int *coun
  * *lock_fd is the held lock, or -1 when the app has no lock file.
  */
 static int stop_app(const pkg_opts *o, const pkg_stop_opts *so, const char *name,
-                    uid_t uid, int locks_fd, int *lock_fd, int *running)
+                    uid_t uid, int system, int locks_fd, int *lock_fd, int *running)
 {
     long long start = now_ms(), term_at = 0;
     int term_sent = 0, lock_missing = 0, count = 0;
@@ -952,7 +1297,7 @@ static int stop_app(const pkg_opts *o, const pkg_stop_opts *so, const char *name
                 break;
             }
         }
-        if (signal_app_processes(o, uid, 0, &count) != 0) {
+        if (signal_app_processes(o, uid, name, system, 0, &count) != 0) {
             msg_err("cannot list the processes of '%s'", name);
             break;
         }
@@ -962,12 +1307,12 @@ static int stop_app(const pkg_opts *o, const pkg_stop_opts *so, const char *name
             return 0;
         if (count > 0) {
             if (so->force || (term_sent && now - term_at >= so->timeout_ms)) {
-                if (signal_app_processes(o, uid, SIGKILL, NULL) != 0) {
+                if (signal_app_processes(o, uid, name, system, SIGKILL, NULL) != 0) {
                     msg_err("cannot signal the processes of '%s'", name);
                     break;
                 }
             } else if (!term_sent) {
-                if (signal_app_processes(o, uid, SIGTERM, NULL) != 0) {
+                if (signal_app_processes(o, uid, name, system, SIGTERM, NULL) != 0) {
                     msg_err("cannot signal the processes of '%s'", name);
                     break;
                 }
@@ -1015,7 +1360,7 @@ static int open_optional_owned_at(int base, const char *name, uid_t owner, int *
  * file, exactly as start does, so the result describes the file start would run.
  */
 static int verify_installed(int progs_fd, const char *archive_name, const pkg_opts *o,
-                            pkg_verified *v, char *err, size_t errlen)
+                            int system, pkg_verified *v, char *err, size_t errlen)
 {
     char fdpath[64];
     struct stat st;
@@ -1034,7 +1379,7 @@ static int verify_installed(int progs_fd, const char *archive_name, const pkg_op
         return -1;
     }
     snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", zfd);
-    rc = pkg_verify(fdpath, o->keys_dir, v, err, errlen);
+    rc = verify_kind(fdpath, system, o, v, err, errlen);
     close(zfd);
     return rc;
 }
@@ -1115,7 +1460,7 @@ int pkg_cmd_stop(const char *name, const pkg_stop_opts *so, const pkg_opts *o)
 {
     uid_t uid = (uid_t)-1;
     int data_fd = -1, progs_fd = -1, locks_fd = -1, stage_fd = -1, lock_fd = -1;
-    int running = 0, rc = 1, r;
+    int running = 0, rc = 1, r, system = 0;
 
     if (require_root() != 0)
         return 1;
@@ -1124,16 +1469,26 @@ int pkg_cmd_stop(const char *name, const pkg_stop_opts *so, const pkg_opts *o)
         return 1;
     }
     r = find_app_uid(o, name, &uid);
-    if (r <= 0) {
-        if (r == 0)
-            msg_err("no app user '%s': the app is not installed", name);
+    if (r < 0)
         return 1;
+    if (r == 0) {
+        /* No account: a system app has a trusted archive but no user. */
+        r = system_app_installed(o, name);
+        if (r < 0) {
+            msg_err("cannot read the package store: %s", strerror(errno));
+            return 1;
+        }
+        if (r == 0) {
+            msg_err("no app user '%s': the app is not installed", name);
+            return 1;
+        }
+        system = 1;
     }
     if (open_store(o, &data_fd, &progs_fd, &locks_fd, &stage_fd) != 0) {
         msg_err("the package store is missing or unsafe: %s", strerror(errno));
         goto out;
     }
-    if (stop_app(o, so, name, uid, locks_fd, &lock_fd, &running) != 0)
+    if (stop_app(o, so, name, uid, system, locks_fd, &lock_fd, &running) != 0)
         goto out;
     if (running)
         printf("stopped %s\n", name);
@@ -1150,12 +1505,12 @@ out:
     return rc;
 }
 
-int pkg_cmd_update(const char *source, const pkg_stop_opts *so, const pkg_opts *o)
+int pkg_cmd_update(const char *source, const pkg_stop_opts *so, int system, const pkg_opts *o)
 {
     char err[512] = "";
     char progs_path[PKG_PATH_MAX];
     char stage_tmpl[PKG_PATH_MAX * 2];
-    char archive_name[PKG_NAME_MAX + sizeof(PKG_ARCHIVE_SUFFIX)];
+    char archive_name[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
     char lock_name[PKG_NAME_MAX + 16];
     char name[PKG_NAME_MAX + 1] = "";
     const char *stage_name = NULL;
@@ -1191,16 +1546,16 @@ int pkg_cmd_update(const char *source, const pkg_stop_opts *so, const pkg_opts *
         goto out;
     }
     close(tfd);
-    if (pkg_verify(stage_tmpl, o->keys_dir, &nv, err, sizeof(err)) != 0) {
+    if (verify_kind(stage_tmpl, system, o, &nv, err, sizeof(err)) != 0) {
         msg_err("%s", err);
         goto out;
     }
     snprintf(name, sizeof(name), "%s", nv.manifest.name);
-    snprintf(archive_name, sizeof(archive_name), "%s%s", name, PKG_ARCHIVE_SUFFIX);
+    archive_name_for(archive_name, sizeof(archive_name), name, system);
     snprintf(lock_name, sizeof(lock_name), "app-%s.lock", name);
 
     /* 2. Check the update against the installed package, still without stopping anything. */
-    if (verify_installed(progs_fd, archive_name, o, &ov, err, sizeof(err)) != 0) {
+    if (verify_installed(progs_fd, archive_name, o, system, &ov, err, sizeof(err)) != 0) {
         msg_err("'%s' is not installed or its package is unusable: %s", name, err);
         goto out;
     }
@@ -1209,10 +1564,12 @@ int pkg_cmd_update(const char *source, const pkg_stop_opts *so, const pkg_opts *
         goto out;
     }
     pkg_verified_free(&ov);
-    r = find_app_uid(o, name, &uid);
-    if (r != 1) {
-        msg_err("no app user '%s': the app is not installed", name);
-        goto out;
+    if (!system) {
+        r = find_app_uid(o, name, &uid);
+        if (r != 1) {
+            msg_err("no app user '%s': the app is not installed", name);
+            goto out;
+        }
     }
     if (fstatat(locks_fd, lock_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         msg_err("app '%s' has no lock file; reinstall it", name);
@@ -1221,13 +1578,13 @@ int pkg_cmd_update(const char *source, const pkg_stop_opts *so, const pkg_opts *
 
     /* 3. Stop the app and hold its lock. Re-check under the lock, since the installed
      * package could have changed between steps 2 and 3. */
-    if (stop_app(o, so, name, uid, locks_fd, &lock_fd, &running) != 0)
+    if (stop_app(o, so, name, uid, system, locks_fd, &lock_fd, &running) != 0)
         goto out;
     if (lock_fd < 0) {
         msg_err("app '%s' has no lock file; reinstall it", name);
         goto out;
     }
-    if (verify_installed(progs_fd, archive_name, o, &ov, err, sizeof(err)) != 0 ||
+    if (verify_installed(progs_fd, archive_name, o, system, &ov, err, sizeof(err)) != 0 ||
         check_upgrade(&ov, &nv, err, sizeof(err)) != 0) {
         msg_err("%s", err);
         goto out;
@@ -1266,13 +1623,14 @@ out:
 
 int pkg_cmd_uninstall(const char *name, const pkg_stop_opts *so, const pkg_opts *o)
 {
-    char archive_name[PKG_NAME_MAX + sizeof(PKG_ARCHIVE_SUFFIX)];
+    char archive_name[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
     char lock_name[PKG_NAME_MAX + 16];
     struct stat st;
     uid_t uid = (uid_t)-1;
     int data_fd = -1, progs_fd = -1, locks_fd = -1, stage_fd = -1;
     int appdata_fd = -1, lock_fd = -1;
-    int has_acct, has_archive = 0, has_data = 0, running = 0, rc = 1, r;
+    char sys_archive[PKG_NAME_MAX + sizeof(PKG_SYSTEM_ARCHIVE_SUFFIX)];
+    int has_acct, has_archive = 0, has_data = 0, has_sys = 0, system = 0, running = 0, rc = 1, r;
 
     if (require_root() != 0)
         return 1;
@@ -1285,6 +1643,7 @@ int pkg_cmd_uninstall(const char *name, const pkg_stop_opts *so, const pkg_opts 
         return 1;
     has_acct = r;
     snprintf(archive_name, sizeof(archive_name), "%s%s", name, PKG_ARCHIVE_SUFFIX);
+    archive_name_for(sys_archive, sizeof(sys_archive), name, 1);
     snprintf(lock_name, sizeof(lock_name), "app-%s.lock", name);
 
     /* Find what is left. A partial earlier uninstall is completed by running again. */
@@ -1304,15 +1663,19 @@ int pkg_cmd_uninstall(const char *name, const pkg_stop_opts *so, const pkg_opts 
             goto out;
         }
         has_archive = fstatat(progs_fd, archive_name, &st, AT_SYMLINK_NOFOLLOW) == 0;
+        has_sys = fstatat(progs_fd, sys_archive, &st, AT_SYMLINK_NOFOLLOW) == 0;
     }
     has_data = appdata_fd >= 0 && fstatat(appdata_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
-    if (!has_acct && !has_archive && !has_data) {
+    if (!has_acct && !has_archive && !has_data && !has_sys) {
         msg_err("'%s' is not installed", name);
         goto out;
     }
 
+    /* A system app has no account, so its archive is what marks it as installed. */
+    system = has_sys;
+
     /* Stop the app first. It is only removed once no process of it remains. */
-    if (stop_app(o, so, name, uid, locks_fd, &lock_fd, &running) != 0)
+    if (stop_app(o, so, name, uid, system, locks_fd, &lock_fd, &running) != 0)
         goto out;
 
     /* Remove in an order that keeps a failed step retryable: the account goes
@@ -1327,6 +1690,10 @@ int pkg_cmd_uninstall(const char *name, const pkg_stop_opts *so, const pkg_opts 
     }
     if (appdata_fd >= 0 && pkg_rm_entry_at(appdata_fd, name, 0) != 0) {
         msg_err("cannot remove the data of '%s': %s", name, strerror(errno));
+        goto out;
+    }
+    if (progs_fd >= 0 && has_sys && unlinkat(progs_fd, sys_archive, 0) != 0 && errno != ENOENT) {
+        msg_err("cannot remove the system package of '%s': %s", name, strerror(errno));
         goto out;
     }
     if (progs_fd >= 0 && unlinkat(progs_fd, archive_name, 0) != 0 && errno != ENOENT) {

@@ -11,6 +11,8 @@
  *     <label>Notes</label>                       optional
  *     <description>...</description>             optional
  *     <author>...</author>                       optional
+ *     <system>true</system>                      optional; 'true' makes a system app
+ *                                                 that runs as root (see docs/PACKAGE-MANAGER.md)
  *   </package>
  *
  * Each child may appear at most once. Unknown elements, attributes, DOCTYPE
@@ -27,11 +29,11 @@
 #include "urados_pkg.h"
 
 enum field {
-    F_NAME, F_VERSION, F_ENTRY, F_LABEL, F_DESCRIPTION, F_AUTHOR, F_COUNT
+    F_NAME, F_VERSION, F_ENTRY, F_LABEL, F_DESCRIPTION, F_AUTHOR, F_SYSTEM, F_COUNT
 };
 
 static const char *const field_names[F_COUNT] = {
-    "name", "version", "entry", "label", "description", "author"
+    "name", "version", "entry", "label", "description", "author", "system"
 };
 
 static void trim(char *s)
@@ -91,6 +93,17 @@ static int store_field(pkg_manifest *m, int idx, const char *value, const char *
         return store(m->description, sizeof(m->description), value, fname, err, errlen);
     case F_AUTHOR:
         return store(m->author, sizeof(m->author), value, fname, err, errlen);
+    case F_SYSTEM:
+        if (strcmp(value, "true") == 0) {
+            m->system = 1;
+            return 0;
+        }
+        if (strcmp(value, "false") == 0) {
+            m->system = 0;
+            return 0;
+        }
+        pkg_seterr(err, errlen, "<system> must be 'true' or 'false', not '%s'", value);
+        return -1;
     }
     return -1;
 }

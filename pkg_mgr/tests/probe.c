@@ -198,8 +198,21 @@ static int hold(int seconds, int ignore_term, int spawn)
     return 0;
 }
 
+/* --whoami: report the identity and confinement state of a system app. */
+static int whoami(void)
+{
+    const char *marker = getenv("URADOS_SYSTEM_APP");
+
+    printf("uid=%u euid=%u\n", (unsigned)getuid(), (unsigned)geteuid());
+    printf("no_new_privs=%d\n", prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
+    printf("env_marker=%s\n", marker ? marker : "none");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--whoami") == 0)
+        return whoami();
     if (argc == 4 && strcmp(argv[1], "--op") == 0)
         return one_op(argv[2], argv[3]);
     if (argc >= 3 && strcmp(argv[1], "--hold") == 0) {

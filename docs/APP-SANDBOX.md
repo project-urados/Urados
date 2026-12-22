@@ -45,6 +45,12 @@ Each app process is started by the root `urpkg` process in a forked child that:
 
 The UID/GID drop and `no_new_privs` are the privilege boundary.
 
+## System apps are outside this model
+
+A system app (`<system>true</system>` in its signed manifest, installed with `urpkg install --system`) is not confined by any of the mechanisms above. It has no UID of its own, no account, no `/data/app/<name>` data home, and it runs as root without `no_new_privs`. Its runtime tree under `/run/app/<name>` is owned by `root:root`, not by an app UID. It can read and write any file the root user can reach. Its trust comes only from the system CA roots in `/etc/urados/system-keys/`, which are separate from the user roots in `/etc/urados/keys/`. See [Package manager and developer tools](PACKAGE-MANAGER.md#system-apps) for the publishing and install steps.
+
+The rest of this document describes user apps only.
+
 ## Permission-model limits
 
 The requested runtime ownership makes the app UID the owner of `/run/app/<name>` and of its payload files. The initial `0570` modes give the app read/execute but not write; however, Unix owners may change permissions on their own files and directories. Therefore this is a default read/execute state, not an immutable package tree: an app can chmod or alter its own runtime tree after launch. The package manager's guarantee is that it verifies and freshly extracts the signed package before each `start`; a later start replaces runtime modifications with the trusted payload. For a stronger guarantee that the tree remains unmodifiable even by its owner, the runtime files/directories must not be owned by the app UID (for example, use root ownership with a named-user read/execute ACL, or a separately enforced read-only mount).

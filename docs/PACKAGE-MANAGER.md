@@ -153,6 +153,52 @@ urpkg [--root DIR] [--keys DIR] uninstall [--force] [--timeout SEC] <name>
 
 `--keys DIR` selects the administrator trust directory. By default it is `<root>/etc/urados/keys`. `--root DIR` prefixes device paths and is intended for staged development and tests; it is not a security boundary.
 
+System apps add two options: `--system-keys DIR` (default `<root>/etc/urados/system-keys`) and `--system` on `install`, `verify` and `update`:
+
+```text
+urpkg [--root DIR] [--keys DIR] [--system-keys DIR] install [--system] <source>
+urpkg [--root DIR] [--keys DIR] [--system-keys DIR] verify [--system] <package.zip>
+urpkg [--root DIR] [--keys DIR] [--system-keys DIR] update [--system] [--force] [--timeout SEC] <source>
+```
+
+## System apps
+
+A system app is an app that runs as root, outside the per-app sandbox. It is for trusted, administrator-approved components that must act on the whole device. A user app cannot become one, because all of the following must hold:
+
+- **Signed manifest.** The package manifest contains `<system>true</system>`. The flag is part of the signed `manifest.xml`, so it cannot be added after signing.
+- **Separate trust root.** A system package verifies only against `/etc/urados/system-keys/`. A user package verifies only against `/etc/urados/keys/`. A root that is trusted for user apps cannot produce a system app, and a system root cannot sign a user app.
+- **Explicit admin consent.** `urpkg install --system` or `urpkg update --system` is required. A system package without `--system` is refused, and `--system` on a user package is refused.
+- **No name collision.** A system app and a user app cannot share a name. A system app has no account, so a user app with the same name is refused.
+
+Publish a system app the same way as a user app, but sign it with a publisher certificate issued under the system root, and set the flag in the manifest:
+
+```xml
+<package>
+  <name>sysd</name>
+  <version>1.0.0</version>
+  <entry>system_cache/app/sysd</entry>
+  <system>true</system>
+</package>
+```
+
+Install it on the device, after installing the system root:
+
+```sh
+sudo install -d -m 0755 /etc/urados/system-keys
+sudo install -m 0644 urados-system-root.crt /etc/urados/system-keys/urados-system-root.crt
+sudo urpkg install --system sysd-1.0.0.zip
+sudo urpkg start sysd -- hello
+```
+
+What differs from a user app:
+
+- **No account and no data home.** Nothing is created in `/etc/passwd` and nothing under `/data/app/`. The trusted archive is stored as `/data/app_progs/<name>.system.zip`, owned by `root:root` with mode `0600`.
+- **Runs as root.** The entry is started as root with no UID or GID drop and no `no_new_privs`. The environment is cleared to `PATH=/urados/bin/system:/urados/bin/user:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` and `LANG=C`, plus the marker `URADOS_SYSTEM_APP=<name>`. The working directory is `/run/app/<name>`.
+- **Same verification and runtime layout.** `start` verifies the archive through a pinned file descriptor, extracts it fresh into `/run/app/<name>`, and publishes it atomically, as for user apps. A failed verification never runs the entry.
+- **Same lifecycle commands.** `stop`, `update --system` and `uninstall` take the per-app lock. `stop` and `uninstall` find a system app's processes by the `URADOS_SYSTEM_APP=<name>` marker, and only root-owned processes inside the target root can match it. A user app runs under its own UID, so it cannot match the marker. `update --system` accepts only a newer version from the same publisher key, and downgrades are refused.
+
+A system app is trusted exactly as far as the system root that signed it. Anyone who holds a system CA key can publish code that runs as root on every device that trusts that root, so keep that key offline. Install the system root only on devices that should run system apps. Keep `/etc/urados/system-keys/` administrator-controlled.
+
 ### Stop, update and uninstall
 
 These three commands control an installed app's life cycle after `start`:

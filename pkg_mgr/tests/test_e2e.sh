@@ -423,6 +423,101 @@ expect_eq "uninstall killed the app that ignored SIGTERM" "no" "$(yesno pid_aliv
 expect_eq "notes account is removed by uninstall" "0" "$(sudo -n grep -c '^notes:' "$ROOT/etc/passwd" || true)"
 expect_eq "notes runtime tree is removed by uninstall" "no" "$(stat_path "$ROOT/run/app/notes")"
 
+echo "== system apps (root, separate system trust root)"
+# A system app is signed under its own CA root, which lives in system-keys and
+# is never installed in the user keys directory. It needs --system to install.
+SYSDIR="$ROOT/etc/urados/system-keys"
+sudo -n mkdir -p "$SYSDIR"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/sys-root.key" -out "$T/sys-root.crt" \
+    -days 3650 -subj "/CN=Urados System Test Root" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+sudo -n cp "$T/sys-root.crt" "$SYSDIR/system-root.crt"
+"$URDEV" keygen "$T/sys.pem" "$T/sys.pub" --no-passphrase >/dev/null
+"$URDEV" csr "$T/sys.pem" "$T/sys.csr" "System Publisher" >/dev/null
+openssl x509 -req -in "$T/sys.csr" -CA "$T/sys-root.crt" -CAkey "$T/sys-root.key" \
+    -CAcreateserial -out "$T/sys.crt" -days 365 -sha256 \
+    -extfile "$T/codesign.ext" >/dev/null 2>&1
+cp "$T/sys.crt" "$T/sys-chain.pem"
+
+rm -rf "$T/sysd" && "$URDEV" init "$T/sysd" sysd 1.0.0 >/dev/null
+cp "$T/probe" "$T/sysd/app/sysd"
+sed -i 's#</package>#  <system>true</system>\n</package>#' "$T/sysd/manifest.xml"
+expect_ok "urdev check accepts a system manifest" "$URDEV" check "$T/sysd"
+expect_ok "a system app is signed under the system root" "$URDEV" pack "$T/sysd" "$T/sysd-1.0.0.zip" \
+    --key "$T/sys.pem" --cert "$T/sys-chain.pem"
+expect_ok "urdev pack signs a system app under the user root too (for refusal tests)" \
+    "$URDEV" pack "$T/sysd" "$T/sysd-userroot.zip" --key "$T/company.key" --cert "$T/company-chain.pem"
+
+rm -rf "$T/plainsys" && "$URDEV" init "$T/plainsys" plainsys 1.0.0 >/dev/null
+cp "$T/probe" "$T/plainsys/app/plainsys"
+expect_ok "a user-style manifest is signed under the system root" "$URDEV" pack "$T/plainsys" \
+    "$T/plainsys-1.0.0.zip" --key "$T/sys.pem" --cert "$T/sys-chain.pem"
+
+expect_ok "verify --system accepts a system-root app" "$URPKG" --root "$ROOT" verify --system "$T/sysd-1.0.0.zip"
+expect_fail "verify without --system refuses a system manifest" "$URPKG" --root "$ROOT" verify "$T/sysd-1.0.0.zip"
+expect_fail "a system app signed under a user root is refused by verify --system" \
+    "$URPKG" --root "$ROOT" verify --system "$T/sysd-userroot.zip"
+expect_fail "a system app signed under the system root is refused as a user app" \
+    sudo -n "$URPKG" --root "$ROOT" install "$T/sysd-1.0.0.zip"
+expect_fail "a system manifest from a user root is refused without --system" \
+    sudo -n "$URPKG" --root "$ROOT" install "$T/sysd-userroot.zip"
+expect_fail "a system manifest from a user root is refused even with --system" \
+    sudo -n "$URPKG" --root "$ROOT" install --system "$T/sysd-userroot.zip"
+expect_fail "a user app cannot be installed as a system app" \
+    sudo -n "$URPKG" --root "$ROOT" install --system "$T/other-1.0.0.zip"
+expect_fail "a non-system package is refused by install --system" \
+    sudo -n "$URPKG" --root "$ROOT" install --system "$T/plainsys-1.0.0.zip"
+expect_eq "refused system installs leave no system archive" "no" \
+    "$(stat_path "$ROOT/data/app_progs/sysd.system.zip")"
+
+expect_ok "install a system app with --system" sudo -n "$URPKG" --root "$ROOT" install --system "$T/sysd-1.0.0.zip"
+expect_fail "reinstalling a system app is refused" sudo -n "$URPKG" --root "$ROOT" install --system "$T/sysd-1.0.0.zip"
+expect_eq "system install creates no user account" "0" "$(sudo -n grep -c '^sysd:' "$ROOT/etc/passwd" || true)"
+expect_eq "system install creates no app data home" "no" "$(stat_path "$ROOT/data/app/sysd")"
+expect_eq "system archive is root:root 0600" "0:0 600" "$(stat_of "$ROOT/data/app_progs/sysd.system.zip")"
+
+rm -rf "$T/sysd11" && cp -r "$T/sysd" "$T/sysd11" && sed -i 's#<version>[^<]*</version>#<version>1.1.0</version>#' "$T/sysd11/manifest.xml"
+"$URDEV" pack "$T/sysd11" "$T/sysd-1.1.0.zip" --key "$T/sys.pem" --cert "$T/sys-chain.pem" >/dev/null
+expect_fail "update of a system app without --system is refused" sudo -n "$URPKG" --root "$ROOT" update "$T/sysd-1.1.0.zip"
+expect_fail "update --system refuses a package signed under the user root" \
+    sudo -n "$URPKG" --root "$ROOT" update --system "$T/sysd-userroot.zip"
+expect_ok "update --system installs a newer signed system app" \
+    sudo -n "$URPKG" --root "$ROOT" update --system "$T/sysd-1.1.0.zip"
+expect_eq "installed system app is now 1.1.0" "OK sysd 1.1.0 (system app)" \
+    "$(sudo -n "$URPKG" --root "$ROOT" verify --system "$ROOT/data/app_progs/sysd.system.zip" | cut -d, -f1)"
+expect_fail "update --system refuses the installed version again" \
+    sudo -n "$URPKG" --root "$ROOT" update --system "$T/sysd-1.1.0.zip"
+
+# The name is taken by the system app, so a user package with that name is refused.
+rm -rf "$T/sysname" && "$URDEV" init "$T/sysname" sysd 1.0.0 >/dev/null
+cp "$T/probe" "$T/sysname/app/sysd"
+"$URDEV" pack "$T/sysname" "$T/sysname-1.0.0.zip" --key "$T/company.key" --cert "$T/company-chain.pem" >/dev/null
+expect_fail "a user app cannot take a system app's name" sudo -n "$URPKG" --root "$ROOT" install "$T/sysname-1.0.0.zip"
+
+set +e
+sudo -n "$URPKG" --root "$ROOT" start sysd --whoami >"$T/sys-run.log" 2>&1
+RC=$?
+set -e
+cat "$T/sys-run.log" | sed 's/^/          /'
+expect_eq "system app start returns its exit status" "0" "$RC"
+expect_eq "system app runs as root" "1" "$(grep -c '^uid=0 euid=0$' "$T/sys-run.log")"
+expect_eq "system app is not confined by no_new_privs" "1" "$(grep -c '^no_new_privs=0$' "$T/sys-run.log")"
+expect_eq "system app carries the stop/update marker" "1" "$(grep -c '^env_marker=sysd$' "$T/sys-run.log")"
+
+start_hold sysd "$T/hold-sys.log" --hold 120; HS=$!
+expect_ok "a system app is running in the background" wait_log "$T/hold-sys.log" "hold=started"
+PS=$(hold_pid "$T/hold-sys.log")
+expect_ok "stop reaches a running system app" sudo -n "$URPKG" --root "$ROOT" stop --timeout 5 sysd
+wait "$HS" 2>/dev/null || true
+expect_eq "stopped system app process is gone" "no" "$(yesno pid_alive "$PS")"
+
+expect_ok "uninstall removes a system app" sudo -n "$URPKG" --root "$ROOT" uninstall sysd
+expect_eq "uninstall removes the system archive" "no" "$(stat_path "$ROOT/data/app_progs/sysd.system.zip")"
+expect_eq "uninstall removes the system runtime tree" "no" "$(stat_path "$ROOT/run/app/sysd")"
+expect_eq "uninstall removes the system app lock" "no" "$(stat_path "$ROOT/data/app_progs/.locks/app-sysd.lock")"
+expect_fail "a removed system app cannot start" sudo -n "$URPKG" --root "$ROOT" start sysd --whoami
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
