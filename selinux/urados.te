@@ -1,57 +1,56 @@
 module urados 1.0;
 #
-# Urados SELinux base-policy skeleton.
+# Urados SELinux base policy module (standalone, not a refpolicy module).
 #
-# This is a STANDALONE loadable module, not a refpolicy module: Urados has
-# no base policy yet, so every external type/class this module needs is
-# declared in the require block below. Those types (root_t, etc_t, lib_t,
-# null_device_t, ...) must be provided by whatever minimal base policy
-# Urados eventually ships; see README.md ("Assumed base types").
+# Build with `checkmodule -M`: the reference base policy is MLS. Every type
+# this module needs from the base is declared in the require block below.
+# See README.md for the model, the labelling contract urpkg must follow, and
+# the test and verification steps.
 #
-# Design (mirrors docs/APP-SANDBOX.md + docs/PACKAGE-MANAGER.md):
+# Confinement model (mirrors docs/APP-SANDBOX.md, extended to root apps):
 #
-#   uinit_t                 PID 1. Mounts /run tmpfs, creates /run/app,
-#                           launches urpkg.
-#   urpkg_t                 Package manager (runs as root). Verifies,
-#                           installs, extracts, starts, stops apps.
-#                           Drops UID + sets no_new_privs, then execs the
-#                           app entrypoint -> domain transition.
-#   urados_app_t            Every user app (own Unix UID, shared group
-#                           "users"). Generic domain: see "Known limits".
-#   urados_system_app_t     System apps (signed under the separate system
-#                           trust root, installed with --system). Runs as
-#                           root UID in its own domain: may modify
-#                           non-app system files, but not app data,
-#                           package archives/locks, or extracted code.
+#   Each app runs in its own domain, bound to one per-app slot of types. The
+#   slot types are generated between the BEGIN/END markers at the bottom of
+#   this file by tools/gen_slots.py.
 #
-# File types:
-#   urados_code_t           /run/app/<app>/**  extracted, verified payload.
-#                           Written only by urpkg_t at extraction time.
-#   urados_app_exec_t       User-app entrypoint file (label set by urpkg
-#                           after extraction; see README TODO). Entrypoint
-#                           for urpkg_t -> urados_app_t transition.
-#   urados_system_exec_t    System-app entrypoint file. Entrypoint for
-#                           urpkg_t -> urados_system_app_t transition.
-#   urados_data_t           /data/app/<app>/data/**  persistent private data.
-#   urados_pkg_t            /data/app_progs/**  trusted signed archives.
-#   urados_pkg_lock_t       /data/app_progs/.locks/**
-#   urados_keys_t           /etc/urados/keys/**        user-app CA roots.
-#   urados_system_keys_t    /etc/urados/system-keys/** system-app CA roots.
-#   urados_run_t            /run/app  runtime parent (traverse-only for apps).
-#   urados_appdir_t         /data/app and /data/app/<app>  (traverse-only).
-#   urados_user_bin_t       /urados/bin/user/**  shared user utilities on
-#                           the app PATH set by urpkg.
-#   urados_system_bin_t     /urados/bin/system/**  system-app PATH dir.
+#   User app (urados_app_NN_t, own Unix UID)
+#     * executes only its own payload and the shared user binaries in
+#       /urados/bin/user (its PATH), plus read-only shared libraries as
+#       mapped code, never as programs;
+#     * reads its own payload and never writes any code;
+#     * reads and writes only its own data home, and never executes it;
+#     * has no rule on any other app's payload or data.
+#
+#   System app (urados_sysapp_NN_t, runs as root)
+#     * executes only its own payload, its own data home, the shared binaries
+#       on its PATH (/urados/bin/system, /urados/bin/user), and shared
+#       libraries as mapped code;
+#     * modifies any labelled file anywhere, except its own payload and
+#       entrypoint, which it can never write, relabel, or replace;
+#     * cannot change the /run/app parent that holds its payload directory.
+#
+#   Unassigned objects (payload or data that has not been given a slot label)
+#   have no app-domain rules. A missing or failed label fails closed.
+#
+# urpkg assigns slots and labels. It sets each extracted file's and each
+# data object's slot type through setfscreatecon() or relabel, and relabels
+# the manifest entry to the slot's exec type. urados.fc only labels the fixed
+# parents, so a `restorecon -R` never changes a slot assignment.
 
 require {
     attribute file_type;
-    type kernel_t;
+    attribute domain;
+    attribute can_read_shadow_passwords;
+    attribute can_write_shadow_passwords;
+    attribute can_relabelto_shadow_passwords;
+    attribute can_relabelto_binary_policy;
     type root_t;
     type etc_t;
     type usr_t;
     type lib_t;
+    type ld_so_t;
+    type textrel_shlib_t;
     type bin_t;
-    type var_t;
     type user_home_t;
     type tmpfs_t;
     type proc_t;
@@ -67,65 +66,85 @@ require {
     type unconfined_t;
 
     class file { read write create append unlink rename getattr setattr
-                 execute entrypoint execute_no_trans open ioctl lock map
+                 execute execute_no_trans entrypoint open ioctl lock map
                  relabelfrom relabelto };
-    class dir { read write create add_name remove_name rename unlink
-                getattr setattr search open relabelfrom relabelto mounton };
-    class lnk_file { read create unlink rename getattr setattr };
-    class fifo_file { read write create append unlink getattr setattr open };
-    class sock_file { read write create append unlink getattr setattr open };
-    class chr_file { read write create append unlink getattr setattr open };
+    class dir { read write create add_name remove_name rename rmdir reparent
+                unlink getattr setattr search open relabelfrom relabelto
+                mounton };
+    class lnk_file { read write create append unlink rename getattr setattr
+                     open ioctl lock relabelfrom relabelto };
+    class fifo_file { read write create append unlink rename getattr setattr
+                      open ioctl lock relabelfrom relabelto };
+    class sock_file { read write create append unlink rename getattr setattr
+                      open ioctl lock relabelfrom relabelto };
+    class chr_file { read write create append unlink rename getattr setattr
+                     open ioctl lock relabelfrom relabelto };
     class process { fork transition sigchld sigkill sigstop signull signal
                     getrlimit setrlimit setexec setfscreate siginh setcap
-                    ptrace getattr setcurrent no_new_privs execmem };
+                    ptrace getattr setcurrent execmem };
     class capability { chown dac_override dac_read_search fowner fsetid
                        kill setgid setuid setpcap net_bind_service
                        sys_admin net_admin net_raw sys_ptrace sys_resource
                        audit_write setfcap };
     class filesystem { mount unmount associate getattr remount };
-    class tcp_socket { create connect read write open getattr setattr
+    class tcp_socket { create connect read write getattr setattr
                        listen accept bind name_bind name_connect };
-    class udp_socket { create connect read write open getattr setattr
+    class udp_socket { create connect read write getattr setattr
                        name_bind };
-    class unix_stream_socket { create connect read write open getattr
+    class unix_stream_socket { create connect read write getattr
                                setattr listen accept bind name_bind };
-    class unix_dgram_socket { create connect read write open getattr
+    class unix_dgram_socket { create connect read write getattr
                               setattr bind name_bind };
 }
 
-# --- Types defined by this module -------------------------------------------
+# --- Attributes -------------------------------------------------------------
 
-type uinit_t;
+attribute urados_app_domain;     # every user-app domain (one per slot)
+attribute urados_sysapp_domain;  # every system-app domain (one per slot)
+attribute urados_code_type;      # every payload type, entrypoints included
+attribute urados_exec_type;      # every manifest entrypoint type
+attribute urados_data_type;      # every per-app persistent data type
+attribute urados_lib_type;       # shared libraries and loaders: mapped only
+
+# --- Fixed types ------------------------------------------------------------
+
+# Shared libraries and loaders. They may be mapped as code by any domain that
+# the base policy allows, but never executed as a program by an app.
+typeattribute lib_t urados_lib_type;
+typeattribute ld_so_t urados_lib_type;
+typeattribute textrel_shlib_t urados_lib_type;
+
+type uinit_t, domain;
 type uinit_exec_t, file_type;
 
-type urpkg_t;
+type urpkg_t, domain;
 type urpkg_exec_t, file_type;
 
-type urdev_t;
+type urdev_t, domain;
 type urdev_exec_t, file_type;
 
-type urados_app_t;
-type urados_system_app_t;
-
-type urados_code_t, file_type;
-type urados_app_exec_t, file_type;
-type urados_system_exec_t, file_type;
-type urados_data_t, file_type;
-type urados_pkg_t, file_type;
-type urados_pkg_lock_t, file_type;
-type urados_keys_t, file_type;
-type urados_system_keys_t, file_type;
-type urados_run_t, file_type;
-type urados_appdir_t, file_type;
+# Shared utility folders. These are the "folder given to" an app: the user
+# PATH (/urados/bin/user) for user apps, and the system PATH
+# (/urados/bin/system, then /urados/bin/user) for system apps.
 type urados_user_bin_t, file_type;
 type urados_system_bin_t, file_type;
 
-# --- uinit_t: PID 1 ----------------------------------------------------------
-# Mounts /run (tmpfs), creates /run/app, launches urpkg and units.
-# Unit execution/supervision beyond that is out of scope for this skeleton.
+type urados_pkg_t, file_type;          # /data/app_progs: signed archives
+type urados_pkg_lock_t, file_type;     # /data/app_progs/.locks
+type urados_keys_t, file_type;         # /etc/urados/keys: user-app CA roots
+type urados_system_keys_t, file_type;  # /etc/urados/system-keys: system CAs
+type urados_run_t, file_type;          # /run/app: runtime parent
+type urados_appdir_t, file_type;       # /data/app and /data/app/<app>
+
+# Fail-closed defaults for objects that have no slot label yet.
+type urados_unassigned_code_t, file_type, urados_code_type;
+type urados_unassigned_data_t, file_type, urados_data_type;
+
+# --- uinit_t: PID 1 ---------------------------------------------------------
+# Mounts /run (tmpfs), creates /run/app, and launches urpkg.
 
 allow uinit_t self:process { fork sigchld sigkill sigstop signull signal
-                             setrlimit setcap getattr setcurrent };
+                             setrlimit setcap getattr };
 allow uinit_t self:capability { sys_admin chown dac_override setuid setgid
                                 setpcap sys_resource audit_write };
 allow uinit_t self:filesystem { mount unmount associate getattr };
@@ -140,43 +159,46 @@ allow uinit_t urados_run_t:dir { create add_name remove_name rename write
 allow uinit_t urados_run_t:file { create write getattr setattr open };
 allow uinit_t uinit_exec_t:file { execute entrypoint read open getattr };
 
-# uinit (and an administrator shell) launch urpkg -> urpkg_t.
+# uinit (and an administrator shell) launch urpkg as urpkg_t. Both need the
+# process transition permission and execute/entrypoint on the binary.
+allow uinit_t urpkg_exec_t:file { execute entrypoint read open getattr map };
+allow uinit_t urpkg_t:process transition;
+allow urpkg_t uinit_t:process sigchld;
 type_transition uinit_t urpkg_exec_t:process urpkg_t;
+allow unconfined_t urpkg_exec_t:file { execute entrypoint read open getattr map };
+allow unconfined_t urpkg_t:process transition;
 type_transition unconfined_t urpkg_exec_t:process urpkg_t;
-allow urpkg_t urpkg_exec_t:file { execute entrypoint read open getattr };
+allow urpkg_t urpkg_exec_t:file { execute entrypoint read open getattr map };
 
-# --- urpkg_t: the package manager -------------------------------------------
-# Runs as root: verifies signatures, stores trusted archives, creates
-# accounts/data homes, extracts payloads, signals apps, and forks the
-# child that drops to the app UID, sets no_new_privs, and execs the entry.
+# --- urpkg_t: package manager (root) ----------------------------------------
+# Verifies signatures, stores archives, creates accounts and data homes,
+# extracts payloads with their slot labels, signals app processes, and forks
+# the child that drops to the app UID and execs the entrypoint.
 
 allow urpkg_t self:process { fork sigchld sigkill sigstop signull signal
-                             setrlimit setexec setfscreate setcap getattr
-                             setcurrent no_new_privs };
+                             setrlimit setexec setfscreate setcap getattr };
 allow urpkg_t self:capability { chown dac_override dac_read_search fowner
                                 fsetid kill setgid setuid sys_admin
                                 sys_resource audit_write setfcap };
-allow urpkg_t self:unix_stream_socket { create connect read write open
+allow urpkg_t self:unix_stream_socket { create connect read write 
                                         getattr setattr };
-allow urpkg_t self:unix_dgram_socket { create connect read write open
+allow urpkg_t self:unix_dgram_socket { create connect read write 
                                        getattr setattr };
 
-# Trust roots: read-only. User packages verify only against
-# urados_keys_t, system packages only against urados_system_keys_t
-# (enforced by urpkg's separate --keys/--system-keys dirs today; the
-# split file types here keep that boundary visible to policy).
+# Trust roots: read-only. User packages verify only against urados_keys_t,
+# system packages only against urados_system_keys_t.
 allow urpkg_t urados_keys_t:file { read open getattr };
 allow urpkg_t urados_keys_t:dir { read search getattr open };
 allow urpkg_t urados_system_keys_t:file { read open getattr };
 allow urpkg_t urados_system_keys_t:dir { read search getattr open };
 
-# Incoming package file named by an administrator (local path install).
-# URL fetch (https) is NOT granted in this skeleton: see README TODO.
+# Package file named by an administrator (local path install). HTTPS fetch
+# needs a network grant that is not part of this module yet.
 allow urpkg_t user_home_t:dir { search getattr };
 allow urpkg_t user_home_t:file { read open getattr };
 allow urpkg_t root_t:dir { search getattr };
 
-# Trusted archive store + staging + per-app locks.
+# Trusted archive store, staging, and per-app locks.
 allow urpkg_t urados_pkg_t:dir { read write create add_name remove_name
                                  rename unlink getattr setattr search open };
 allow urpkg_t urados_pkg_t:file { read write create append unlink rename
@@ -187,54 +209,51 @@ allow urpkg_t urados_pkg_lock_t:dir { read write create add_name remove_name
 allow urpkg_t urados_pkg_lock_t:file { read write create append unlink rename
                                        getattr setattr open lock };
 
-# Data homes: urpkg creates /data/app/<app>/data, the app owns it after.
-type_transition urpkg_t urados_appdir_t:dir urados_data_t;
+# Data homes. urpkg creates /data/app/<app> and /data/app/<app>/data and then
+# labels them with the app's slot data type (setfscreatecon). No type
+# transition is used here, because a transition cannot pick a slot.
 allow urpkg_t urados_appdir_t:dir { read write create add_name remove_name
-                                    rename unlink getattr setattr search open };
-allow urpkg_t urados_data_t:dir { read write create add_name remove_name
-                                  rename unlink getattr setattr search open };
-allow urpkg_t urados_data_t:file { read write create append unlink rename
-                                   getattr setattr open };
+                                    rename rmdir unlink getattr setattr
+                                    search open };
+allow urpkg_t urados_data_type:dir { read write create add_name remove_name
+                                     rename rmdir reparent unlink getattr
+                                     setattr search open relabelfrom
+                                     relabelto };
+allow urpkg_t urados_data_type:file { read write create append unlink rename
+                                      getattr setattr open relabelfrom
+                                      relabelto };
 
-# Runtime payload: urpkg extracts into /run/app/.staging-XXXXXX and
-# atomically renames it to /run/app/<app>. Only urpkg_t may write here.
-type_transition urpkg_t urados_run_t:dir urados_code_t;
-allow urpkg_t urados_run_t:dir { read write add_name remove_name rename
+# Runtime payload. urpkg extracts into a hidden staging directory under
+# /run/app, labels each object with its slot's code type, and atomically
+# renames the staging directory to /run/app/<app>. Only urpkg_t writes here.
+allow urpkg_t urados_run_t:dir { read write add_name remove_name rename rmdir
                                  unlink getattr search open };
-allow urpkg_t urados_code_t:dir { read write create add_name remove_name
-                                  rename unlink getattr setattr search open };
-allow urpkg_t urados_code_t:file { read write create append unlink rename
-                                   getattr setattr open relabelfrom };
-allow urpkg_t urados_code_t:lnk_file { read create unlink rename getattr setattr };
+allow urpkg_t urados_code_type:dir { read write create add_name remove_name
+                                     rename rmdir reparent unlink getattr
+                                     setattr search open relabelfrom
+                                     relabelto };
+allow urpkg_t urados_code_type:file { read write create append unlink rename
+                                      getattr setattr open relabelfrom
+                                      relabelto };
+allow urpkg_t urados_code_type:lnk_file { read create unlink rename getattr
+                                          setattr relabelfrom relabelto };
 
-# Entrypoint labelling (integration TODO for urpkg start): after
-# extraction, urpkg should relabel the manifest entry to the exec type
-# so the transitions below fire. Policy already permits the relabel.
-allow urpkg_t urados_app_exec_t:file { read getattr open relabelto };
-allow urpkg_t urados_system_exec_t:file { read getattr open relabelto };
+# Entrypoint: urpkg_t may execute and enter it. The transition into the app
+# domain is a per-slot type_transition, generated below.
+allow urpkg_t urados_exec_type:file { execute entrypoint read open getattr
+                                      map relabelto };
 
-# Exec the app entrypoint and transition domains.
-# User app: child has already dropped to the app UID + set no_new_privs.
-type_transition urpkg_t urados_app_exec_t:process urados_app_t;
-allow urpkg_t urados_app_exec_t:file { execute entrypoint };
-# System app: child stays root, no setuid drop, no no_new_privs.
-type_transition urpkg_t urados_system_exec_t:process urados_system_app_t;
-allow urpkg_t urados_system_exec_t:file { execute entrypoint };
+# stop / update / uninstall signal the app processes.
+allow urpkg_t { urados_app_domain urados_sysapp_domain }:process
+    { signal sigkill sigstop signull getattr };
 
-# Helpers urpkg shells out to (adduser/deluser, busybox, sh, ...):
-# executed without a domain transition, so the domain stays urpkg_t.
+# Helpers urpkg runs (adduser/deluser, busybox, sh, ...) execute without a
+# domain transition, so they stay in urpkg_t.
 allow urpkg_t { bin_t lib_t }:file { execute execute_no_trans read open
                                      getattr map };
 allow urpkg_t { bin_t lib_t }:dir { search getattr };
 allow urpkg_t etc_t:file { read open getattr };
 allow urpkg_t etc_t:dir { search getattr read open };
-
-# stop/update/uninstall signal the app's processes.
-allow urpkg_t urados_app_t:process { sigkill sigstop signull signal getattr };
-allow urpkg_t urados_system_app_t:process { sigkill sigstop signull signal
-                                            getattr };
-allow urpkg_t urados_app_t:dir { search getattr };
-allow urpkg_t urados_system_app_t:dir { search getattr };
 
 # Basic runtime plumbing for a root daemon.
 allow urpkg_t proc_t:dir { search getattr };
@@ -247,199 +266,98 @@ allow urpkg_t devpts_t:chr_file { read write open getattr setattr };
 allow urpkg_t console_device_t:chr_file { read write open getattr };
 allow urpkg_t tty_device_t:chr_file { read write open getattr };
 
-# --- urados_app_t: user apps -------------------------------------------------
-# Rules being enforced:
-#   * execute ONLY from the extracted code dir (/run/app/<app>);
-#   * read/execute code; data-type access is narrowed to its own data by
-#     the current UID/mode setup, not by this shared SELinux type;
-#   * traverse (never list/modify) /run/app and /data/app parents;
-#   * no access to the package store, key dirs, or other system files
-#     beyond read-only libraries and devices needed to run at all.
-# Cross-app separation note: all user apps share this domain and the
-# urados_data_t/urados_code_t types, so SELinux alone does not distinguish
-# app A from app B. Distinct UIDs/default modes provide normal-operation
-# isolation, but an app can change its own modes; hard isolation requires
-# per-app types or MCS categories. See README "Known limits". The
-# neverallows below still pin down code immutability and no direct exec
-# from data for every app.
+# --- Shared rules for every user-app slot ----------------------------------
+# Granted through the attribute, so every slot gets them. Per-slot rules
+# (below) grant that slot's own payload, entrypoint and data.
 
-allow urados_app_t self:process { fork sigchld sigkill sigstop signull
-                                  signal getrlimit setrlimit getattr };
-allow urados_app_t self:unix_stream_socket { create connect read write open
-                                             getattr setattr };
-allow urados_app_t self:unix_dgram_socket { create connect read write open
-                                            getattr setattr };
-allow urados_app_t self:fifo_file { read write create append unlink
-                                    getattr setattr open };
+allow urados_app_domain self:process { fork sigchld sigkill sigstop signull
+                                       signal getrlimit setrlimit getattr };
+allow urados_app_domain self:unix_stream_socket { create connect read write
+                                                  getattr setattr };
+allow urados_app_domain self:unix_dgram_socket { create connect read write
+                                                 getattr setattr };
+allow urados_app_domain self:fifo_file { read write create append unlink
+                                         getattr setattr open };
 
-# Own extracted code: read + execute, never write (see neverallow).
-allow urados_app_t urados_code_t:dir { read search getattr open };
-allow urados_app_t urados_code_t:file { read execute execute_no_trans open
-                                        getattr map ioctl lock };
-allow urados_app_t urados_code_t:lnk_file { read getattr };
-allow urados_app_t urados_app_exec_t:file { read execute execute_no_trans
-                                            open getattr map };
+# Shared user binaries: read and execute only.
+allow urados_app_domain urados_user_bin_t:file { read execute execute_no_trans
+                                                 open getattr map ioctl };
+allow urados_app_domain urados_user_bin_t:dir { read search getattr open };
+allow urados_app_domain urados_user_bin_t:lnk_file { read getattr };
 
-# Own persistent data dir: the only writable file access granted.
-allow urados_app_t urados_data_t:dir { read write create add_name
-                                       remove_name rename unlink getattr
-                                       setattr search open };
-allow urados_app_t urados_data_t:file { read write create append unlink
-                                        rename getattr setattr open ioctl
-                                        lock map };
-allow urados_app_t urados_data_t:lnk_file { read create unlink rename
-                                            getattr setattr };
-allow urados_app_t urados_data_t:fifo_file { read write create append
-                                             unlink getattr setattr open };
-allow urados_app_t urados_data_t:sock_file { read write create append
-                                             unlink getattr setattr open };
+# Traverse the runtime and data parents, never list or change them.
+allow urados_app_domain urados_run_t:dir { search getattr };
+allow urados_app_domain urados_appdir_t:dir { search getattr };
 
-# Traverse parents; never list or modify them.
-allow urados_app_t urados_run_t:dir { search getattr };
-allow urados_app_t urados_appdir_t:dir { search getattr };
+# Read-only system libraries and config needed by the loader and runtime.
+# Libraries are mapped as code and are never run as programs (see neverallow).
+allow urados_app_domain lib_t:dir { search getattr };
+allow urados_app_domain lib_t:file { read execute open getattr map };
+allow urados_app_domain usr_t:dir { search getattr };
+allow urados_app_domain etc_t:dir { search getattr };
+allow urados_app_domain etc_t:file { read open getattr };
+allow urados_app_domain root_t:dir { search getattr };
 
-# Read-only system libraries / config needed by the dynamic linker and
-# interpreters. Libraries get execute+map for executable mappings, but
-# never execute_no_trans or entrypoint, so they cannot be launched as
-# programs. Apps do not execute shared PATH binaries.
-allow urados_app_t lib_t:dir { search getattr };
-allow urados_app_t lib_t:file { read execute open getattr map };
-allow urados_app_t usr_t:dir { search getattr };
-allow urados_app_t usr_t:file { read open getattr };
-allow urados_app_t etc_t:dir { search getattr };
-allow urados_app_t etc_t:file { read open getattr };
-allow urados_app_t root_t:dir { search getattr };
+# Devices and proc/sys plumbing.
+allow urados_app_domain { null_device_t zero_device_t urandom_device_t
+                          random_device_t }:chr_file { read write open getattr };
+allow urados_app_domain devpts_t:chr_file { read write open getattr };
+allow urados_app_domain proc_t:dir { search getattr };
+allow urados_app_domain proc_t:file { read open getattr };
+allow urados_app_domain sysfs_t:dir { search getattr };
+allow urados_app_domain sysfs_t:file { read open getattr };
 
-# Devices + proc/self plumbing. No tty/console in this skeleton beyond
-# devpts (urpkg gives apps a cleared environment and no controlling
-# terminal guarantees; trim further once the launcher is pinned down).
-allow urados_app_t { null_device_t zero_device_t urandom_device_t
-                     random_device_t }:chr_file { read write open getattr };
-allow urados_app_t devpts_t:chr_file { read write open getattr };
-allow urados_app_t proc_t:dir { search getattr };
-allow urados_app_t proc_t:file { read open getattr };
-allow urados_app_t sysfs_t:dir { search getattr };
-allow urados_app_t sysfs_t:file { read open getattr };
+# --- Shared rules for every system-app slot --------------------------------
+# System apps run as root and are trusted to modify the system. Their
+# payload, entrypoint and execution are still limited per slot (below).
 
-# --- urados_system_app_t: system apps (root, trusted) ------------------------
-# Signed under the separate system trust root and installed with
-# `urpkg install --system`. Runs as UID 0 with no no_new_privs, in its
-# own domain with these restrictions:
-#   * execute only from extracted code (system-app data access is
-#     fail-closed until per-app data types exist);
-#   * modify non-app system files, but never package archives/locks or
-#     any app's data;
-#   * never write, rename, unlink or relabel extracted code or its
-#     entrypoint. Shared code types currently make this stricter than
-#     necessary by protecting every app's code.
-
-allow urados_system_app_t self:process { fork sigchld sigkill sigstop
-                                         signull signal getrlimit setrlimit
-                                         setexec setfscreate setcap ptrace
-                                         getattr setcurrent execmem };
-allow urados_system_app_t self:capability { chown dac_override
+allow urados_sysapp_domain self:process { fork sigchld sigkill sigstop
+                                          signull signal getrlimit setrlimit
+                                          setexec setfscreate setcap ptrace
+                                          getattr execmem };
+allow urados_sysapp_domain self:capability { chown dac_override
     dac_read_search fowner fsetid kill setgid setuid setpcap net_bind_service
     sys_admin net_admin net_raw sys_ptrace sys_resource audit_write setfcap };
-allow urados_system_app_t self:tcp_socket { create connect read write open
+allow urados_sysapp_domain self:tcp_socket { create connect read write 
     getattr setattr listen accept bind name_bind name_connect };
-allow urados_system_app_t self:udp_socket { create connect read write open
+allow urados_sysapp_domain self:udp_socket { create connect read write 
     getattr setattr name_bind };
-allow urados_system_app_t self:unix_stream_socket { create connect read
-    write open getattr setattr listen accept bind name_bind };
-allow urados_system_app_t self:unix_dgram_socket { create connect read
-    write open getattr setattr bind name_bind };
-allow urados_system_app_t self:fifo_file { read write create append unlink
-                                           getattr setattr open };
+allow urados_sysapp_domain self:unix_stream_socket { create connect read
+    write getattr setattr listen accept bind name_bind };
+allow urados_sysapp_domain self:unix_dgram_socket { create connect read
+    write getattr setattr bind name_bind };
+allow urados_sysapp_domain self:fifo_file { read write create append unlink
+                                            getattr setattr open };
 
-# Execute: code and system-app data types. Code labels are currently
-# shared, so system apps can execute other reachable payloads; per-app
-# code labels are needed to close that gap. Do not grant the shared
-# urados_data_t here: it contains other apps' data, and system-app data
-# homes do not exist yet. Per-app data labels are required before granting
-# any system-app data access or execution.
-allow urados_system_app_t urados_code_t:dir { read search getattr open };
-allow urados_system_app_t urados_code_t:file { read execute execute_no_trans
-                                               open getattr map ioctl lock };
-allow urados_system_app_t urados_code_t:lnk_file { read getattr };
-allow urados_system_app_t urados_system_exec_t:file { read execute
-    execute_no_trans open getattr map };
-allow urados_system_app_t lib_t:dir { search getattr };
-allow urados_system_app_t lib_t:file { read execute open getattr map };
+# The system PATH folders (/urados/bin/system, /urados/bin/user): read and
+# execute only.
+allow urados_sysapp_domain { urados_system_bin_t urados_user_bin_t }:file
+    { read execute execute_no_trans open getattr map ioctl };
+allow urados_sysapp_domain { urados_system_bin_t urados_user_bin_t }:dir
+    { read search getattr open };
+allow urados_sysapp_domain { urados_system_bin_t urados_user_bin_t }:lnk_file
+    { read getattr };
 
-# Modify non-app filesystem objects (the "runs as root" part): every
-# filesystem type EXCEPT app data/parents, package archives/locks,
-# extracted code/entrypoints, and the runtime parent. Wildcard target sets
-# keep this from silently narrowing when the base policy adds new system
-# filesystem types; neverallows below pin the app-data/package boundaries.
-allow urados_system_app_t { file_type -urados_code_t -urados_app_exec_t
-                            -urados_system_exec_t -urados_run_t
-                            -urados_data_t -urados_pkg_t
-                            -urados_pkg_lock_t }:file { read write create append
-    unlink rename getattr setattr open ioctl lock map };
-allow urados_system_app_t { file_type -urados_code_t -urados_run_t
-                            -urados_data_t -urados_pkg_t
-                            -urados_pkg_lock_t -urados_appdir_t }:dir { read write
-    create add_name remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t { file_type -urados_code_t -urados_system_exec_t
-                            -urados_run_t -urados_data_t -urados_pkg_t
-                            -urados_pkg_lock_t }:lnk_file { read create unlink
-    rename getattr setattr };
-allow urados_system_app_t { file_type -urados_code_t -urados_run_t
-                            -urados_data_t -urados_pkg_t
-                            -urados_pkg_lock_t }:fifo_file { read
-    write create append unlink getattr setattr open };
-allow urados_system_app_t { file_type -urados_code_t -urados_run_t
-                            -urados_data_t -urados_pkg_t
-                            -urados_pkg_lock_t }:sock_file { read
-    write create append unlink getattr setattr open };
-allow urados_system_app_t { file_type -urados_code_t -urados_run_t
-                            -urados_data_t -urados_pkg_t
-                            -urados_pkg_lock_t }:chr_file { read
-    write create append unlink getattr setattr open };
+# Shared libraries, mapped as code only.
+allow urados_sysapp_domain lib_t:dir { search getattr };
+allow urados_sysapp_domain lib_t:file { read execute open getattr map };
 
-# Explicit common-path grants below remain as an audit-friendly inventory.
-allow urados_system_app_t root_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t root_t:file { read write create append unlink
-    rename getattr setattr open ioctl lock map };
-allow urados_system_app_t etc_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t etc_t:file { read write create append unlink
-    rename getattr setattr open ioctl lock map };
-allow urados_system_app_t usr_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t usr_t:file { read write create append unlink
-    rename getattr setattr open ioctl lock map };
-allow urados_system_app_t var_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t var_t:file { read write create append unlink
-    rename getattr setattr open ioctl lock map };
-allow urados_system_app_t urados_keys_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t urados_keys_t:file { read write create append
-    unlink rename getattr setattr open };
-allow urados_system_app_t urados_system_keys_t:dir { read write create
-    add_name remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t urados_system_keys_t:file { read write create
-    append unlink rename getattr setattr open };
-allow urados_system_app_t urados_appdir_t:dir { search getattr };
-allow urados_system_app_t device_t:dir { search getattr };
-allow urados_system_app_t device_t:chr_file { read write open getattr };
-allow urados_system_app_t { null_device_t zero_device_t urandom_device_t
-    random_device_t console_device_t tty_device_t
-    devpts_t }:chr_file { read write create append unlink getattr setattr
-                          open };
-allow urados_system_app_t proc_t:dir { read search getattr open };
-allow urados_system_app_t proc_t:file { read write open getattr };
-allow urados_system_app_t sysfs_t:dir { read search getattr open };
-allow urados_system_app_t sysfs_t:file { read write open getattr };
-allow urados_system_app_t tmpfs_t:dir { read search getattr open };
-allow urados_system_app_t tmpfs_t:file { read write open getattr };
+# Devices and proc/sys: a root daemon needs these.
+allow urados_sysapp_domain device_t:dir { search getattr };
+allow urados_sysapp_domain { null_device_t zero_device_t urandom_device_t
+    random_device_t console_device_t tty_device_t devpts_t }:chr_file
+    { read write open getattr ioctl };
+allow urados_sysapp_domain proc_t:dir { read search getattr open };
+allow urados_sysapp_domain proc_t:file { read write open getattr };
+allow urados_sysapp_domain sysfs_t:dir { read search getattr open };
+allow urados_sysapp_domain sysfs_t:file { read write open getattr };
+allow urados_sysapp_domain tmpfs_t:dir { read search getattr open };
+allow urados_sysapp_domain tmpfs_t:file { read write open getattr };
+allow urados_sysapp_domain urados_appdir_t:dir { search getattr };
 
-# --- urdev_t: developer tool (workstation only, minimal) ---------------------
-# urdev runs on a publisher workstation, not on the device. Included so
-# the module is complete; grant it nothing but its own exec type and
-# home-dir file access. Tighten per-site if it ever runs on-device.
+# --- urdev_t: developer tool (publisher workstation only) -------------------
+# urdev runs on a publisher workstation, not on the device. It gets its own
+# exec type and home-directory file access, nothing else.
 
 type_transition unconfined_t urdev_exec_t:process urdev_t;
 allow urdev_t urdev_exec_t:file { execute entrypoint read open getattr };
@@ -453,89 +371,1323 @@ allow urdev_t lib_t:file { read execute open getattr map };
 allow urdev_t lib_t:dir { search getattr };
 allow urdev_t { null_device_t urandom_device_t
                 random_device_t }:chr_file { read write open getattr };
-allow urdev_t urandom_device_t:chr_file { read write open getattr };
 
-# --- Hard invariants ---------------------------------------------------------
-# These neverallows are the point of the skeleton: they stay true even
-# if a future "just add an allow" edit tries to punch through them.
-# A violation fails policy compilation instead of silently shipping.
+# --- Hard invariants (shared) ----------------------------------------------
+# These fail policy compilation if a later edit grants a forbidden access.
 
-# User apps can never modify extracted code (their own or anyone's).
-neverallow urados_app_t urados_code_t:file { write create append unlink
-                                             rename setattr relabelto };
-neverallow urados_app_t urados_code_t:dir { write create add_name
-                                            remove_name rename unlink
-                                            setattr relabelto };
-neverallow urados_app_t urados_app_exec_t:file { write create append
-                                                 unlink rename setattr
-                                                 relabelto };
-# User apps can never execute from their data dir, package store, shared
-# utility directories, or any other non-payload executable. lib_t retains
-# execute for executable mappings only (without execute_no_trans/entrypoint).
-neverallow urados_app_t urados_data_t:file { execute entrypoint
-                                             execute_no_trans };
-neverallow urados_app_t urados_pkg_t:file { read write create append
-    unlink rename execute entrypoint execute_no_trans open getattr };
-neverallow urados_app_t urados_pkg_t:dir { search read write create
-    add_name remove_name rename unlink open };
-neverallow urados_app_t urados_pkg_lock_t:file { read write create append
-    unlink rename execute entrypoint execute_no_trans open getattr };
-neverallow urados_app_t urados_pkg_lock_t:dir { read write create add_name
-    remove_name rename unlink open search };
-neverallow urados_app_t { file_type -urados_code_t -urados_app_exec_t -lib_t }:file
-    { execute entrypoint execute_no_trans };
-neverallow urados_app_t lib_t:file { entrypoint execute_no_trans };
-# User apps never touch trust roots.
-neverallow urados_app_t urados_keys_t:file { read write create append
-    unlink rename open getattr };
-neverallow urados_app_t urados_system_keys_t:file { read write create
-    append unlink rename open getattr };
-neverallow urados_app_t urados_keys_t:dir { read search open };
-neverallow urados_app_t urados_system_keys_t:dir { read search open };
-# User apps can never create/replace/remove entries in /run/app.
-neverallow urados_app_t urados_run_t:dir { write create add_name
-    remove_name rename unlink relabelto };
-neverallow urados_app_t urados_run_t:file { write create append unlink
-    rename setattr };
+# User apps never write or relabel the shared binaries, the runtime parent,
+# or their data parents.
+neverallow urados_app_domain urados_user_bin_t:file
+    { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_domain urados_user_bin_t:dir
+    { write create add_name remove_name rename rmdir reparent unlink setattr
+      relabelfrom relabelto };
+neverallow urados_app_domain urados_run_t:dir
+    { write create add_name remove_name rename rmdir reparent unlink setattr
+      relabelfrom relabelto };
+neverallow urados_app_domain urados_appdir_t:dir
+    { write create add_name remove_name rename rmdir reparent unlink setattr
+      relabelfrom relabelto };
 
-# System apps run as root and may modify almost anything -- except any
-# extracted code tree (shared urados_code_t labels) and /run/app itself.
-# Protecting only the current app's own code requires per-app code types.
-neverallow urados_system_app_t urados_code_t:file { write create append
-    unlink rename setattr relabelto };
-neverallow urados_system_app_t urados_code_t:dir { write create add_name
-    remove_name rename unlink setattr relabelto };
-neverallow urados_system_app_t urados_system_exec_t:file { write create
-    append unlink rename setattr relabelto };
-neverallow urados_system_app_t urados_app_exec_t:file { write create append
-    unlink rename setattr relabelto };
-neverallow urados_system_app_t urados_pkg_t:file { read write create append
-    unlink rename execute entrypoint execute_no_trans open getattr setattr
-    relabelfrom relabelto };
-neverallow urados_system_app_t urados_pkg_t:dir { read write create add_name
-    remove_name rename unlink open search relabelfrom relabelto };
-neverallow urados_system_app_t urados_pkg_lock_t:file { read write create
-    append unlink rename open getattr setattr relabelfrom relabelto };
-neverallow urados_system_app_t urados_pkg_lock_t:dir { read write create
-    add_name remove_name rename unlink open search relabelfrom relabelto };
-neverallow urados_system_app_t urados_data_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open relabelfrom relabelto };
-neverallow urados_system_app_t urados_data_t:file { read write create append
-    unlink rename execute entrypoint execute_no_trans open getattr setattr
-    relabelfrom relabelto };
-neverallow urados_system_app_t urados_data_t:lnk_file { read create
-    unlink rename getattr setattr };
-neverallow urados_system_app_t urados_data_t:fifo_file { read write create
-    append unlink getattr setattr open };
-neverallow urados_system_app_t urados_data_t:sock_file { read write create
-    append unlink getattr setattr open };
-neverallow urados_system_app_t urados_appdir_t:dir { write create add_name
-    remove_name rename unlink setattr relabelfrom relabelto };
-neverallow urados_system_app_t { file_type -urados_code_t -urados_system_exec_t
-                                 -urados_data_t -lib_t }:file
-    { execute entrypoint execute_no_trans };
-neverallow urados_system_app_t lib_t:file { entrypoint execute_no_trans };
-neverallow urados_system_app_t urados_run_t:dir { write create add_name
-    remove_name rename unlink relabelto };
-neverallow urados_system_app_t urados_run_t:file { write create append
-    unlink rename setattr };
+# No app domain touches the trust roots or the package store and locks.
+neverallow urados_app_domain { urados_keys_t urados_system_keys_t
+                               urados_pkg_t urados_pkg_lock_t }:file
+    { read write create append unlink rename setattr execute execute_no_trans
+      entrypoint open getattr map relabelfrom relabelto };
+neverallow urados_app_domain { urados_keys_t urados_system_keys_t
+                               urados_pkg_t urados_pkg_lock_t }:dir
+    { read search write open create add_name remove_name rename rmdir
+      reparent unlink setattr relabelfrom relabelto };
+
+# Payload and data labels are never changed by an app.
+neverallow urados_app_domain { urados_code_type urados_data_type }:file
+    { relabelfrom relabelto };
+neverallow urados_app_domain { urados_code_type urados_data_type }:dir
+    { relabelfrom relabelto };
+
+# User apps execute only their own payload and the user PATH folder
+# (urados_user_bin_t). Libraries are mapped, never run as programs.
+neverallow urados_app_domain
+    { file_type -urados_code_type -urados_user_bin_t -urados_lib_type }:file
+    { execute execute_no_trans entrypoint };
+neverallow urados_app_domain lib_t:file { entrypoint execute_no_trans };
+neverallow urados_sysapp_domain lib_t:file { entrypoint execute_no_trans };
+
+# /run/app: only urpkg_t and uinit_t change its entries.
+neverallow urados_sysapp_domain urados_run_t:dir
+    { write create add_name remove_name rename rmdir reparent unlink setattr
+      relabelfrom relabelto };
+neverallow urados_sysapp_domain urados_run_t:file
+    { write create append unlink rename setattr };
+
+# --- Generated per-app slots (tools/gen_slots.py) --------------------------
+# BEGIN GENERATED SLOTS (tools/gen_slots.py; do not edit by hand)
+# Per-app slot types. urpkg assigns one slot to each installed app
+# and labels that app's objects with the slot's types. See
+# tools/gen_slots.py and README.md.
+
+# -- user app slot 01 types --------------------------------------------
+type urados_app_01_t, urados_app_domain, domain;
+type urados_app_code_01_t, file_type, urados_code_type;
+type urados_app_exec_01_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_01_t, file_type, urados_data_type;
+
+# -- user app slot 02 types --------------------------------------------
+type urados_app_02_t, urados_app_domain, domain;
+type urados_app_code_02_t, file_type, urados_code_type;
+type urados_app_exec_02_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_02_t, file_type, urados_data_type;
+
+# -- user app slot 03 types --------------------------------------------
+type urados_app_03_t, urados_app_domain, domain;
+type urados_app_code_03_t, file_type, urados_code_type;
+type urados_app_exec_03_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_03_t, file_type, urados_data_type;
+
+# -- user app slot 04 types --------------------------------------------
+type urados_app_04_t, urados_app_domain, domain;
+type urados_app_code_04_t, file_type, urados_code_type;
+type urados_app_exec_04_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_04_t, file_type, urados_data_type;
+
+# -- user app slot 05 types --------------------------------------------
+type urados_app_05_t, urados_app_domain, domain;
+type urados_app_code_05_t, file_type, urados_code_type;
+type urados_app_exec_05_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_05_t, file_type, urados_data_type;
+
+# -- user app slot 06 types --------------------------------------------
+type urados_app_06_t, urados_app_domain, domain;
+type urados_app_code_06_t, file_type, urados_code_type;
+type urados_app_exec_06_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_06_t, file_type, urados_data_type;
+
+# -- user app slot 07 types --------------------------------------------
+type urados_app_07_t, urados_app_domain, domain;
+type urados_app_code_07_t, file_type, urados_code_type;
+type urados_app_exec_07_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_07_t, file_type, urados_data_type;
+
+# -- user app slot 08 types --------------------------------------------
+type urados_app_08_t, urados_app_domain, domain;
+type urados_app_code_08_t, file_type, urados_code_type;
+type urados_app_exec_08_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_08_t, file_type, urados_data_type;
+
+# -- user app slot 09 types --------------------------------------------
+type urados_app_09_t, urados_app_domain, domain;
+type urados_app_code_09_t, file_type, urados_code_type;
+type urados_app_exec_09_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_09_t, file_type, urados_data_type;
+
+# -- user app slot 10 types --------------------------------------------
+type urados_app_10_t, urados_app_domain, domain;
+type urados_app_code_10_t, file_type, urados_code_type;
+type urados_app_exec_10_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_10_t, file_type, urados_data_type;
+
+# -- user app slot 11 types --------------------------------------------
+type urados_app_11_t, urados_app_domain, domain;
+type urados_app_code_11_t, file_type, urados_code_type;
+type urados_app_exec_11_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_11_t, file_type, urados_data_type;
+
+# -- user app slot 12 types --------------------------------------------
+type urados_app_12_t, urados_app_domain, domain;
+type urados_app_code_12_t, file_type, urados_code_type;
+type urados_app_exec_12_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_12_t, file_type, urados_data_type;
+
+# -- user app slot 13 types --------------------------------------------
+type urados_app_13_t, urados_app_domain, domain;
+type urados_app_code_13_t, file_type, urados_code_type;
+type urados_app_exec_13_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_13_t, file_type, urados_data_type;
+
+# -- user app slot 14 types --------------------------------------------
+type urados_app_14_t, urados_app_domain, domain;
+type urados_app_code_14_t, file_type, urados_code_type;
+type urados_app_exec_14_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_14_t, file_type, urados_data_type;
+
+# -- user app slot 15 types --------------------------------------------
+type urados_app_15_t, urados_app_domain, domain;
+type urados_app_code_15_t, file_type, urados_code_type;
+type urados_app_exec_15_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_15_t, file_type, urados_data_type;
+
+# -- user app slot 16 types --------------------------------------------
+type urados_app_16_t, urados_app_domain, domain;
+type urados_app_code_16_t, file_type, urados_code_type;
+type urados_app_exec_16_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_16_t, file_type, urados_data_type;
+
+# -- user app slot 17 types --------------------------------------------
+type urados_app_17_t, urados_app_domain, domain;
+type urados_app_code_17_t, file_type, urados_code_type;
+type urados_app_exec_17_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_17_t, file_type, urados_data_type;
+
+# -- user app slot 18 types --------------------------------------------
+type urados_app_18_t, urados_app_domain, domain;
+type urados_app_code_18_t, file_type, urados_code_type;
+type urados_app_exec_18_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_18_t, file_type, urados_data_type;
+
+# -- user app slot 19 types --------------------------------------------
+type urados_app_19_t, urados_app_domain, domain;
+type urados_app_code_19_t, file_type, urados_code_type;
+type urados_app_exec_19_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_19_t, file_type, urados_data_type;
+
+# -- user app slot 20 types --------------------------------------------
+type urados_app_20_t, urados_app_domain, domain;
+type urados_app_code_20_t, file_type, urados_code_type;
+type urados_app_exec_20_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_20_t, file_type, urados_data_type;
+
+# -- user app slot 21 types --------------------------------------------
+type urados_app_21_t, urados_app_domain, domain;
+type urados_app_code_21_t, file_type, urados_code_type;
+type urados_app_exec_21_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_21_t, file_type, urados_data_type;
+
+# -- user app slot 22 types --------------------------------------------
+type urados_app_22_t, urados_app_domain, domain;
+type urados_app_code_22_t, file_type, urados_code_type;
+type urados_app_exec_22_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_22_t, file_type, urados_data_type;
+
+# -- user app slot 23 types --------------------------------------------
+type urados_app_23_t, urados_app_domain, domain;
+type urados_app_code_23_t, file_type, urados_code_type;
+type urados_app_exec_23_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_23_t, file_type, urados_data_type;
+
+# -- user app slot 24 types --------------------------------------------
+type urados_app_24_t, urados_app_domain, domain;
+type urados_app_code_24_t, file_type, urados_code_type;
+type urados_app_exec_24_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_24_t, file_type, urados_data_type;
+
+# -- user app slot 25 types --------------------------------------------
+type urados_app_25_t, urados_app_domain, domain;
+type urados_app_code_25_t, file_type, urados_code_type;
+type urados_app_exec_25_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_25_t, file_type, urados_data_type;
+
+# -- user app slot 26 types --------------------------------------------
+type urados_app_26_t, urados_app_domain, domain;
+type urados_app_code_26_t, file_type, urados_code_type;
+type urados_app_exec_26_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_26_t, file_type, urados_data_type;
+
+# -- user app slot 27 types --------------------------------------------
+type urados_app_27_t, urados_app_domain, domain;
+type urados_app_code_27_t, file_type, urados_code_type;
+type urados_app_exec_27_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_27_t, file_type, urados_data_type;
+
+# -- user app slot 28 types --------------------------------------------
+type urados_app_28_t, urados_app_domain, domain;
+type urados_app_code_28_t, file_type, urados_code_type;
+type urados_app_exec_28_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_28_t, file_type, urados_data_type;
+
+# -- user app slot 29 types --------------------------------------------
+type urados_app_29_t, urados_app_domain, domain;
+type urados_app_code_29_t, file_type, urados_code_type;
+type urados_app_exec_29_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_29_t, file_type, urados_data_type;
+
+# -- user app slot 30 types --------------------------------------------
+type urados_app_30_t, urados_app_domain, domain;
+type urados_app_code_30_t, file_type, urados_code_type;
+type urados_app_exec_30_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_30_t, file_type, urados_data_type;
+
+# -- user app slot 31 types --------------------------------------------
+type urados_app_31_t, urados_app_domain, domain;
+type urados_app_code_31_t, file_type, urados_code_type;
+type urados_app_exec_31_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_31_t, file_type, urados_data_type;
+
+# -- user app slot 32 types --------------------------------------------
+type urados_app_32_t, urados_app_domain, domain;
+type urados_app_code_32_t, file_type, urados_code_type;
+type urados_app_exec_32_t, file_type, urados_code_type, urados_exec_type;
+type urados_app_data_32_t, file_type, urados_data_type;
+
+# -- system app slot 01 types ------------------------------------------
+type urados_sysapp_01_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_01_t, file_type, urados_code_type;
+type urados_sysapp_exec_01_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_01_t, file_type, urados_data_type;
+
+# -- system app slot 02 types ------------------------------------------
+type urados_sysapp_02_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_02_t, file_type, urados_code_type;
+type urados_sysapp_exec_02_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_02_t, file_type, urados_data_type;
+
+# -- system app slot 03 types ------------------------------------------
+type urados_sysapp_03_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_03_t, file_type, urados_code_type;
+type urados_sysapp_exec_03_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_03_t, file_type, urados_data_type;
+
+# -- system app slot 04 types ------------------------------------------
+type urados_sysapp_04_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_04_t, file_type, urados_code_type;
+type urados_sysapp_exec_04_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_04_t, file_type, urados_data_type;
+
+# -- system app slot 05 types ------------------------------------------
+type urados_sysapp_05_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_05_t, file_type, urados_code_type;
+type urados_sysapp_exec_05_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_05_t, file_type, urados_data_type;
+
+# -- system app slot 06 types ------------------------------------------
+type urados_sysapp_06_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_06_t, file_type, urados_code_type;
+type urados_sysapp_exec_06_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_06_t, file_type, urados_data_type;
+
+# -- system app slot 07 types ------------------------------------------
+type urados_sysapp_07_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_07_t, file_type, urados_code_type;
+type urados_sysapp_exec_07_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_07_t, file_type, urados_data_type;
+
+# -- system app slot 08 types ------------------------------------------
+type urados_sysapp_08_t, urados_sysapp_domain, domain;
+type urados_sysapp_code_08_t, file_type, urados_code_type;
+type urados_sysapp_exec_08_t, file_type, urados_code_type, urados_exec_type;
+type urados_sysapp_data_08_t, file_type, urados_data_type;
+
+# -- user app slot 01 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_01_t:process urados_app_01_t;
+allow urpkg_t urados_app_01_t:process transition;
+allow urados_app_01_t urpkg_t:process sigchld;
+allow urados_app_01_t urados_app_exec_01_t:file { entrypoint };
+allow urados_app_01_t urados_app_exec_01_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_01_t urados_app_code_01_t:dir { read search getattr open };
+allow urados_app_01_t urados_app_code_01_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_01_t urados_app_code_01_t:lnk_file { read getattr };
+allow urados_app_01_t urados_app_data_01_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_01_t urados_app_data_01_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_01_t urados_app_data_01_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_01_t urados_app_data_01_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_01_t urados_app_data_01_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 02 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_02_t:process urados_app_02_t;
+allow urpkg_t urados_app_02_t:process transition;
+allow urados_app_02_t urpkg_t:process sigchld;
+allow urados_app_02_t urados_app_exec_02_t:file { entrypoint };
+allow urados_app_02_t urados_app_exec_02_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_02_t urados_app_code_02_t:dir { read search getattr open };
+allow urados_app_02_t urados_app_code_02_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_02_t urados_app_code_02_t:lnk_file { read getattr };
+allow urados_app_02_t urados_app_data_02_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_02_t urados_app_data_02_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_02_t urados_app_data_02_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_02_t urados_app_data_02_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_02_t urados_app_data_02_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 03 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_03_t:process urados_app_03_t;
+allow urpkg_t urados_app_03_t:process transition;
+allow urados_app_03_t urpkg_t:process sigchld;
+allow urados_app_03_t urados_app_exec_03_t:file { entrypoint };
+allow urados_app_03_t urados_app_exec_03_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_03_t urados_app_code_03_t:dir { read search getattr open };
+allow urados_app_03_t urados_app_code_03_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_03_t urados_app_code_03_t:lnk_file { read getattr };
+allow urados_app_03_t urados_app_data_03_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_03_t urados_app_data_03_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_03_t urados_app_data_03_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_03_t urados_app_data_03_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_03_t urados_app_data_03_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 04 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_04_t:process urados_app_04_t;
+allow urpkg_t urados_app_04_t:process transition;
+allow urados_app_04_t urpkg_t:process sigchld;
+allow urados_app_04_t urados_app_exec_04_t:file { entrypoint };
+allow urados_app_04_t urados_app_exec_04_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_04_t urados_app_code_04_t:dir { read search getattr open };
+allow urados_app_04_t urados_app_code_04_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_04_t urados_app_code_04_t:lnk_file { read getattr };
+allow urados_app_04_t urados_app_data_04_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_04_t urados_app_data_04_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_04_t urados_app_data_04_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_04_t urados_app_data_04_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_04_t urados_app_data_04_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 05 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_05_t:process urados_app_05_t;
+allow urpkg_t urados_app_05_t:process transition;
+allow urados_app_05_t urpkg_t:process sigchld;
+allow urados_app_05_t urados_app_exec_05_t:file { entrypoint };
+allow urados_app_05_t urados_app_exec_05_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_05_t urados_app_code_05_t:dir { read search getattr open };
+allow urados_app_05_t urados_app_code_05_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_05_t urados_app_code_05_t:lnk_file { read getattr };
+allow urados_app_05_t urados_app_data_05_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_05_t urados_app_data_05_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_05_t urados_app_data_05_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_05_t urados_app_data_05_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_05_t urados_app_data_05_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 06 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_06_t:process urados_app_06_t;
+allow urpkg_t urados_app_06_t:process transition;
+allow urados_app_06_t urpkg_t:process sigchld;
+allow urados_app_06_t urados_app_exec_06_t:file { entrypoint };
+allow urados_app_06_t urados_app_exec_06_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_06_t urados_app_code_06_t:dir { read search getattr open };
+allow urados_app_06_t urados_app_code_06_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_06_t urados_app_code_06_t:lnk_file { read getattr };
+allow urados_app_06_t urados_app_data_06_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_06_t urados_app_data_06_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_06_t urados_app_data_06_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_06_t urados_app_data_06_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_06_t urados_app_data_06_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 07 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_07_t:process urados_app_07_t;
+allow urpkg_t urados_app_07_t:process transition;
+allow urados_app_07_t urpkg_t:process sigchld;
+allow urados_app_07_t urados_app_exec_07_t:file { entrypoint };
+allow urados_app_07_t urados_app_exec_07_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_07_t urados_app_code_07_t:dir { read search getattr open };
+allow urados_app_07_t urados_app_code_07_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_07_t urados_app_code_07_t:lnk_file { read getattr };
+allow urados_app_07_t urados_app_data_07_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_07_t urados_app_data_07_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_07_t urados_app_data_07_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_07_t urados_app_data_07_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_07_t urados_app_data_07_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 08 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_08_t:process urados_app_08_t;
+allow urpkg_t urados_app_08_t:process transition;
+allow urados_app_08_t urpkg_t:process sigchld;
+allow urados_app_08_t urados_app_exec_08_t:file { entrypoint };
+allow urados_app_08_t urados_app_exec_08_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_08_t urados_app_code_08_t:dir { read search getattr open };
+allow urados_app_08_t urados_app_code_08_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_08_t urados_app_code_08_t:lnk_file { read getattr };
+allow urados_app_08_t urados_app_data_08_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_08_t urados_app_data_08_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_08_t urados_app_data_08_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_08_t urados_app_data_08_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_08_t urados_app_data_08_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 09 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_09_t:process urados_app_09_t;
+allow urpkg_t urados_app_09_t:process transition;
+allow urados_app_09_t urpkg_t:process sigchld;
+allow urados_app_09_t urados_app_exec_09_t:file { entrypoint };
+allow urados_app_09_t urados_app_exec_09_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_09_t urados_app_code_09_t:dir { read search getattr open };
+allow urados_app_09_t urados_app_code_09_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_09_t urados_app_code_09_t:lnk_file { read getattr };
+allow urados_app_09_t urados_app_data_09_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_09_t urados_app_data_09_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_09_t urados_app_data_09_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_09_t urados_app_data_09_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_09_t urados_app_data_09_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 10 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_10_t:process urados_app_10_t;
+allow urpkg_t urados_app_10_t:process transition;
+allow urados_app_10_t urpkg_t:process sigchld;
+allow urados_app_10_t urados_app_exec_10_t:file { entrypoint };
+allow urados_app_10_t urados_app_exec_10_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_10_t urados_app_code_10_t:dir { read search getattr open };
+allow urados_app_10_t urados_app_code_10_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_10_t urados_app_code_10_t:lnk_file { read getattr };
+allow urados_app_10_t urados_app_data_10_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_10_t urados_app_data_10_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_10_t urados_app_data_10_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_10_t urados_app_data_10_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_10_t urados_app_data_10_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 11 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_11_t:process urados_app_11_t;
+allow urpkg_t urados_app_11_t:process transition;
+allow urados_app_11_t urpkg_t:process sigchld;
+allow urados_app_11_t urados_app_exec_11_t:file { entrypoint };
+allow urados_app_11_t urados_app_exec_11_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_11_t urados_app_code_11_t:dir { read search getattr open };
+allow urados_app_11_t urados_app_code_11_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_11_t urados_app_code_11_t:lnk_file { read getattr };
+allow urados_app_11_t urados_app_data_11_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_11_t urados_app_data_11_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_11_t urados_app_data_11_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_11_t urados_app_data_11_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_11_t urados_app_data_11_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 12 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_12_t:process urados_app_12_t;
+allow urpkg_t urados_app_12_t:process transition;
+allow urados_app_12_t urpkg_t:process sigchld;
+allow urados_app_12_t urados_app_exec_12_t:file { entrypoint };
+allow urados_app_12_t urados_app_exec_12_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_12_t urados_app_code_12_t:dir { read search getattr open };
+allow urados_app_12_t urados_app_code_12_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_12_t urados_app_code_12_t:lnk_file { read getattr };
+allow urados_app_12_t urados_app_data_12_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_12_t urados_app_data_12_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_12_t urados_app_data_12_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_12_t urados_app_data_12_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_12_t urados_app_data_12_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 13 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_13_t:process urados_app_13_t;
+allow urpkg_t urados_app_13_t:process transition;
+allow urados_app_13_t urpkg_t:process sigchld;
+allow urados_app_13_t urados_app_exec_13_t:file { entrypoint };
+allow urados_app_13_t urados_app_exec_13_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_13_t urados_app_code_13_t:dir { read search getattr open };
+allow urados_app_13_t urados_app_code_13_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_13_t urados_app_code_13_t:lnk_file { read getattr };
+allow urados_app_13_t urados_app_data_13_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_13_t urados_app_data_13_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_13_t urados_app_data_13_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_13_t urados_app_data_13_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_13_t urados_app_data_13_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 14 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_14_t:process urados_app_14_t;
+allow urpkg_t urados_app_14_t:process transition;
+allow urados_app_14_t urpkg_t:process sigchld;
+allow urados_app_14_t urados_app_exec_14_t:file { entrypoint };
+allow urados_app_14_t urados_app_exec_14_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_14_t urados_app_code_14_t:dir { read search getattr open };
+allow urados_app_14_t urados_app_code_14_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_14_t urados_app_code_14_t:lnk_file { read getattr };
+allow urados_app_14_t urados_app_data_14_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_14_t urados_app_data_14_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_14_t urados_app_data_14_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_14_t urados_app_data_14_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_14_t urados_app_data_14_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 15 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_15_t:process urados_app_15_t;
+allow urpkg_t urados_app_15_t:process transition;
+allow urados_app_15_t urpkg_t:process sigchld;
+allow urados_app_15_t urados_app_exec_15_t:file { entrypoint };
+allow urados_app_15_t urados_app_exec_15_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_15_t urados_app_code_15_t:dir { read search getattr open };
+allow urados_app_15_t urados_app_code_15_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_15_t urados_app_code_15_t:lnk_file { read getattr };
+allow urados_app_15_t urados_app_data_15_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_15_t urados_app_data_15_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_15_t urados_app_data_15_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_15_t urados_app_data_15_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_15_t urados_app_data_15_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 16 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_16_t:process urados_app_16_t;
+allow urpkg_t urados_app_16_t:process transition;
+allow urados_app_16_t urpkg_t:process sigchld;
+allow urados_app_16_t urados_app_exec_16_t:file { entrypoint };
+allow urados_app_16_t urados_app_exec_16_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_16_t urados_app_code_16_t:dir { read search getattr open };
+allow urados_app_16_t urados_app_code_16_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_16_t urados_app_code_16_t:lnk_file { read getattr };
+allow urados_app_16_t urados_app_data_16_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_16_t urados_app_data_16_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_16_t urados_app_data_16_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_16_t urados_app_data_16_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_16_t urados_app_data_16_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 17 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_17_t:process urados_app_17_t;
+allow urpkg_t urados_app_17_t:process transition;
+allow urados_app_17_t urpkg_t:process sigchld;
+allow urados_app_17_t urados_app_exec_17_t:file { entrypoint };
+allow urados_app_17_t urados_app_exec_17_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_17_t urados_app_code_17_t:dir { read search getattr open };
+allow urados_app_17_t urados_app_code_17_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_17_t urados_app_code_17_t:lnk_file { read getattr };
+allow urados_app_17_t urados_app_data_17_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_17_t urados_app_data_17_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_17_t urados_app_data_17_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_17_t urados_app_data_17_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_17_t urados_app_data_17_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 18 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_18_t:process urados_app_18_t;
+allow urpkg_t urados_app_18_t:process transition;
+allow urados_app_18_t urpkg_t:process sigchld;
+allow urados_app_18_t urados_app_exec_18_t:file { entrypoint };
+allow urados_app_18_t urados_app_exec_18_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_18_t urados_app_code_18_t:dir { read search getattr open };
+allow urados_app_18_t urados_app_code_18_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_18_t urados_app_code_18_t:lnk_file { read getattr };
+allow urados_app_18_t urados_app_data_18_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_18_t urados_app_data_18_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_18_t urados_app_data_18_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_18_t urados_app_data_18_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_18_t urados_app_data_18_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 19 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_19_t:process urados_app_19_t;
+allow urpkg_t urados_app_19_t:process transition;
+allow urados_app_19_t urpkg_t:process sigchld;
+allow urados_app_19_t urados_app_exec_19_t:file { entrypoint };
+allow urados_app_19_t urados_app_exec_19_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_19_t urados_app_code_19_t:dir { read search getattr open };
+allow urados_app_19_t urados_app_code_19_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_19_t urados_app_code_19_t:lnk_file { read getattr };
+allow urados_app_19_t urados_app_data_19_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_19_t urados_app_data_19_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_19_t urados_app_data_19_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_19_t urados_app_data_19_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_19_t urados_app_data_19_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 20 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_20_t:process urados_app_20_t;
+allow urpkg_t urados_app_20_t:process transition;
+allow urados_app_20_t urpkg_t:process sigchld;
+allow urados_app_20_t urados_app_exec_20_t:file { entrypoint };
+allow urados_app_20_t urados_app_exec_20_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_20_t urados_app_code_20_t:dir { read search getattr open };
+allow urados_app_20_t urados_app_code_20_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_20_t urados_app_code_20_t:lnk_file { read getattr };
+allow urados_app_20_t urados_app_data_20_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_20_t urados_app_data_20_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_20_t urados_app_data_20_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_20_t urados_app_data_20_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_20_t urados_app_data_20_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 21 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_21_t:process urados_app_21_t;
+allow urpkg_t urados_app_21_t:process transition;
+allow urados_app_21_t urpkg_t:process sigchld;
+allow urados_app_21_t urados_app_exec_21_t:file { entrypoint };
+allow urados_app_21_t urados_app_exec_21_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_21_t urados_app_code_21_t:dir { read search getattr open };
+allow urados_app_21_t urados_app_code_21_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_21_t urados_app_code_21_t:lnk_file { read getattr };
+allow urados_app_21_t urados_app_data_21_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_21_t urados_app_data_21_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_21_t urados_app_data_21_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_21_t urados_app_data_21_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_21_t urados_app_data_21_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 22 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_22_t:process urados_app_22_t;
+allow urpkg_t urados_app_22_t:process transition;
+allow urados_app_22_t urpkg_t:process sigchld;
+allow urados_app_22_t urados_app_exec_22_t:file { entrypoint };
+allow urados_app_22_t urados_app_exec_22_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_22_t urados_app_code_22_t:dir { read search getattr open };
+allow urados_app_22_t urados_app_code_22_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_22_t urados_app_code_22_t:lnk_file { read getattr };
+allow urados_app_22_t urados_app_data_22_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_22_t urados_app_data_22_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_22_t urados_app_data_22_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_22_t urados_app_data_22_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_22_t urados_app_data_22_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 23 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_23_t:process urados_app_23_t;
+allow urpkg_t urados_app_23_t:process transition;
+allow urados_app_23_t urpkg_t:process sigchld;
+allow urados_app_23_t urados_app_exec_23_t:file { entrypoint };
+allow urados_app_23_t urados_app_exec_23_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_23_t urados_app_code_23_t:dir { read search getattr open };
+allow urados_app_23_t urados_app_code_23_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_23_t urados_app_code_23_t:lnk_file { read getattr };
+allow urados_app_23_t urados_app_data_23_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_23_t urados_app_data_23_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_23_t urados_app_data_23_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_23_t urados_app_data_23_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_23_t urados_app_data_23_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 24 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_24_t:process urados_app_24_t;
+allow urpkg_t urados_app_24_t:process transition;
+allow urados_app_24_t urpkg_t:process sigchld;
+allow urados_app_24_t urados_app_exec_24_t:file { entrypoint };
+allow urados_app_24_t urados_app_exec_24_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_24_t urados_app_code_24_t:dir { read search getattr open };
+allow urados_app_24_t urados_app_code_24_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_24_t urados_app_code_24_t:lnk_file { read getattr };
+allow urados_app_24_t urados_app_data_24_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_24_t urados_app_data_24_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_24_t urados_app_data_24_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_24_t urados_app_data_24_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_24_t urados_app_data_24_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 25 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_25_t:process urados_app_25_t;
+allow urpkg_t urados_app_25_t:process transition;
+allow urados_app_25_t urpkg_t:process sigchld;
+allow urados_app_25_t urados_app_exec_25_t:file { entrypoint };
+allow urados_app_25_t urados_app_exec_25_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_25_t urados_app_code_25_t:dir { read search getattr open };
+allow urados_app_25_t urados_app_code_25_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_25_t urados_app_code_25_t:lnk_file { read getattr };
+allow urados_app_25_t urados_app_data_25_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_25_t urados_app_data_25_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_25_t urados_app_data_25_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_25_t urados_app_data_25_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_25_t urados_app_data_25_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 26 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_26_t:process urados_app_26_t;
+allow urpkg_t urados_app_26_t:process transition;
+allow urados_app_26_t urpkg_t:process sigchld;
+allow urados_app_26_t urados_app_exec_26_t:file { entrypoint };
+allow urados_app_26_t urados_app_exec_26_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_26_t urados_app_code_26_t:dir { read search getattr open };
+allow urados_app_26_t urados_app_code_26_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_26_t urados_app_code_26_t:lnk_file { read getattr };
+allow urados_app_26_t urados_app_data_26_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_26_t urados_app_data_26_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_26_t urados_app_data_26_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_26_t urados_app_data_26_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_26_t urados_app_data_26_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 27 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_27_t:process urados_app_27_t;
+allow urpkg_t urados_app_27_t:process transition;
+allow urados_app_27_t urpkg_t:process sigchld;
+allow urados_app_27_t urados_app_exec_27_t:file { entrypoint };
+allow urados_app_27_t urados_app_exec_27_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_27_t urados_app_code_27_t:dir { read search getattr open };
+allow urados_app_27_t urados_app_code_27_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_27_t urados_app_code_27_t:lnk_file { read getattr };
+allow urados_app_27_t urados_app_data_27_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_27_t urados_app_data_27_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_27_t urados_app_data_27_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_27_t urados_app_data_27_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_27_t urados_app_data_27_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 28 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_28_t:process urados_app_28_t;
+allow urpkg_t urados_app_28_t:process transition;
+allow urados_app_28_t urpkg_t:process sigchld;
+allow urados_app_28_t urados_app_exec_28_t:file { entrypoint };
+allow urados_app_28_t urados_app_exec_28_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_28_t urados_app_code_28_t:dir { read search getattr open };
+allow urados_app_28_t urados_app_code_28_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_28_t urados_app_code_28_t:lnk_file { read getattr };
+allow urados_app_28_t urados_app_data_28_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_28_t urados_app_data_28_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_28_t urados_app_data_28_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_28_t urados_app_data_28_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_28_t urados_app_data_28_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 29 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_29_t:process urados_app_29_t;
+allow urpkg_t urados_app_29_t:process transition;
+allow urados_app_29_t urpkg_t:process sigchld;
+allow urados_app_29_t urados_app_exec_29_t:file { entrypoint };
+allow urados_app_29_t urados_app_exec_29_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_29_t urados_app_code_29_t:dir { read search getattr open };
+allow urados_app_29_t urados_app_code_29_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_29_t urados_app_code_29_t:lnk_file { read getattr };
+allow urados_app_29_t urados_app_data_29_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_29_t urados_app_data_29_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_29_t urados_app_data_29_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_29_t urados_app_data_29_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_29_t urados_app_data_29_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 30 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_30_t:process urados_app_30_t;
+allow urpkg_t urados_app_30_t:process transition;
+allow urados_app_30_t urpkg_t:process sigchld;
+allow urados_app_30_t urados_app_exec_30_t:file { entrypoint };
+allow urados_app_30_t urados_app_exec_30_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_30_t urados_app_code_30_t:dir { read search getattr open };
+allow urados_app_30_t urados_app_code_30_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_30_t urados_app_code_30_t:lnk_file { read getattr };
+allow urados_app_30_t urados_app_data_30_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_30_t urados_app_data_30_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_30_t urados_app_data_30_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_30_t urados_app_data_30_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_30_t urados_app_data_30_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 31 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_31_t:process urados_app_31_t;
+allow urpkg_t urados_app_31_t:process transition;
+allow urados_app_31_t urpkg_t:process sigchld;
+allow urados_app_31_t urados_app_exec_31_t:file { entrypoint };
+allow urados_app_31_t urados_app_exec_31_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_31_t urados_app_code_31_t:dir { read search getattr open };
+allow urados_app_31_t urados_app_code_31_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_31_t urados_app_code_31_t:lnk_file { read getattr };
+allow urados_app_31_t urados_app_data_31_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_31_t urados_app_data_31_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_31_t urados_app_data_31_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_31_t urados_app_data_31_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_31_t urados_app_data_31_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- user app slot 32 allows -------------------------------------------
+type_transition urpkg_t urados_app_exec_32_t:process urados_app_32_t;
+allow urpkg_t urados_app_32_t:process transition;
+allow urados_app_32_t urpkg_t:process sigchld;
+allow urados_app_32_t urados_app_exec_32_t:file { entrypoint };
+allow urados_app_32_t urados_app_exec_32_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_32_t urados_app_code_32_t:dir { read search getattr open };
+allow urados_app_32_t urados_app_code_32_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_app_32_t urados_app_code_32_t:lnk_file { read getattr };
+allow urados_app_32_t urados_app_data_32_t:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open };
+allow urados_app_32_t urados_app_data_32_t:file { read write create append unlink rename getattr setattr open ioctl lock map };
+allow urados_app_32_t urados_app_data_32_t:lnk_file { read create unlink rename getattr setattr };
+allow urados_app_32_t urados_app_data_32_t:fifo_file { read write create append unlink getattr setattr open };
+allow urados_app_32_t urados_app_data_32_t:sock_file { read write create append unlink getattr setattr open };
+
+# -- system app slot 01 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_01_t:process urados_sysapp_01_t;
+allow urpkg_t urados_sysapp_01_t:process transition;
+allow urados_sysapp_01_t urpkg_t:process sigchld;
+allow urados_sysapp_01_t urados_sysapp_exec_01_t:file { entrypoint };
+allow urados_sysapp_01_t urados_sysapp_exec_01_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_01_t urados_sysapp_code_01_t:dir { read search getattr open };
+allow urados_sysapp_01_t urados_sysapp_code_01_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_01_t urados_sysapp_code_01_t:lnk_file { read getattr };
+typeattribute urados_sysapp_01_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_01_t urados_sysapp_data_01_t:file { execute execute_no_trans map };
+allow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_01_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 02 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_02_t:process urados_sysapp_02_t;
+allow urpkg_t urados_sysapp_02_t:process transition;
+allow urados_sysapp_02_t urpkg_t:process sigchld;
+allow urados_sysapp_02_t urados_sysapp_exec_02_t:file { entrypoint };
+allow urados_sysapp_02_t urados_sysapp_exec_02_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_02_t urados_sysapp_code_02_t:dir { read search getattr open };
+allow urados_sysapp_02_t urados_sysapp_code_02_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_02_t urados_sysapp_code_02_t:lnk_file { read getattr };
+typeattribute urados_sysapp_02_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_02_t urados_sysapp_data_02_t:file { execute execute_no_trans map };
+allow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_02_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 03 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_03_t:process urados_sysapp_03_t;
+allow urpkg_t urados_sysapp_03_t:process transition;
+allow urados_sysapp_03_t urpkg_t:process sigchld;
+allow urados_sysapp_03_t urados_sysapp_exec_03_t:file { entrypoint };
+allow urados_sysapp_03_t urados_sysapp_exec_03_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_03_t urados_sysapp_code_03_t:dir { read search getattr open };
+allow urados_sysapp_03_t urados_sysapp_code_03_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_03_t urados_sysapp_code_03_t:lnk_file { read getattr };
+typeattribute urados_sysapp_03_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_03_t urados_sysapp_data_03_t:file { execute execute_no_trans map };
+allow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_03_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 04 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_04_t:process urados_sysapp_04_t;
+allow urpkg_t urados_sysapp_04_t:process transition;
+allow urados_sysapp_04_t urpkg_t:process sigchld;
+allow urados_sysapp_04_t urados_sysapp_exec_04_t:file { entrypoint };
+allow urados_sysapp_04_t urados_sysapp_exec_04_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_04_t urados_sysapp_code_04_t:dir { read search getattr open };
+allow urados_sysapp_04_t urados_sysapp_code_04_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_04_t urados_sysapp_code_04_t:lnk_file { read getattr };
+typeattribute urados_sysapp_04_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_04_t urados_sysapp_data_04_t:file { execute execute_no_trans map };
+allow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_04_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 05 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_05_t:process urados_sysapp_05_t;
+allow urpkg_t urados_sysapp_05_t:process transition;
+allow urados_sysapp_05_t urpkg_t:process sigchld;
+allow urados_sysapp_05_t urados_sysapp_exec_05_t:file { entrypoint };
+allow urados_sysapp_05_t urados_sysapp_exec_05_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_05_t urados_sysapp_code_05_t:dir { read search getattr open };
+allow urados_sysapp_05_t urados_sysapp_code_05_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_05_t urados_sysapp_code_05_t:lnk_file { read getattr };
+typeattribute urados_sysapp_05_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_05_t urados_sysapp_data_05_t:file { execute execute_no_trans map };
+allow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_05_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 06 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_06_t:process urados_sysapp_06_t;
+allow urpkg_t urados_sysapp_06_t:process transition;
+allow urados_sysapp_06_t urpkg_t:process sigchld;
+allow urados_sysapp_06_t urados_sysapp_exec_06_t:file { entrypoint };
+allow urados_sysapp_06_t urados_sysapp_exec_06_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_06_t urados_sysapp_code_06_t:dir { read search getattr open };
+allow urados_sysapp_06_t urados_sysapp_code_06_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_06_t urados_sysapp_code_06_t:lnk_file { read getattr };
+typeattribute urados_sysapp_06_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_06_t urados_sysapp_data_06_t:file { execute execute_no_trans map };
+allow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_06_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 07 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_07_t:process urados_sysapp_07_t;
+allow urpkg_t urados_sysapp_07_t:process transition;
+allow urados_sysapp_07_t urpkg_t:process sigchld;
+allow urados_sysapp_07_t urados_sysapp_exec_07_t:file { entrypoint };
+allow urados_sysapp_07_t urados_sysapp_exec_07_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_07_t urados_sysapp_code_07_t:dir { read search getattr open };
+allow urados_sysapp_07_t urados_sysapp_code_07_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_07_t urados_sysapp_code_07_t:lnk_file { read getattr };
+typeattribute urados_sysapp_07_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_07_t urados_sysapp_data_07_t:file { execute execute_no_trans map };
+allow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_07_t urados_run_t:dir { read search getattr open };
+
+# -- system app slot 08 allows -----------------------------------------
+type_transition urpkg_t urados_sysapp_exec_08_t:process urados_sysapp_08_t;
+allow urpkg_t urados_sysapp_08_t:process transition;
+allow urados_sysapp_08_t urpkg_t:process sigchld;
+allow urados_sysapp_08_t urados_sysapp_exec_08_t:file { entrypoint };
+allow urados_sysapp_08_t urados_sysapp_exec_08_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_08_t urados_sysapp_code_08_t:dir { read search getattr open };
+allow urados_sysapp_08_t urados_sysapp_code_08_t:file { read execute execute_no_trans open getattr map ioctl lock };
+allow urados_sysapp_08_t urados_sysapp_code_08_t:lnk_file { read getattr };
+typeattribute urados_sysapp_08_t can_read_shadow_passwords, can_write_shadow_passwords, can_relabelto_shadow_passwords, can_relabelto_binary_policy;
+allow urados_sysapp_08_t urados_sysapp_data_08_t:file { execute execute_no_trans map };
+allow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_run_t }:file { read write create append unlink rename getattr setattr open ioctl lock map relabelfrom relabelto };
+allow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_run_t }:dir { read write create add_name remove_name rename rmdir reparent unlink getattr setattr search open relabelfrom relabelto };
+allow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_run_t }:lnk_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_run_t }:fifo_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_run_t }:sock_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_run_t }:chr_file { read write create append unlink rename getattr setattr open relabelfrom relabelto };
+allow urados_sysapp_08_t urados_run_t:dir { read search getattr open };
+
+# -- user app slot 01 neverallows --------------------------------------
+neverallow urados_app_01_t { urados_code_type -urados_app_code_01_t -urados_app_exec_01_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_01_t { urados_code_type -urados_app_code_01_t -urados_app_exec_01_t }:dir { read search open getattr };
+neverallow urados_app_01_t { urados_data_type -urados_app_data_01_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_01_t { urados_data_type -urados_app_data_01_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_01_t { urados_app_code_01_t urados_app_exec_01_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_01_t urados_app_code_01_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_01_t urados_app_data_01_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_01_t { file_type -urados_app_code_01_t -urados_app_exec_01_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_01_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 02 neverallows --------------------------------------
+neverallow urados_app_02_t { urados_code_type -urados_app_code_02_t -urados_app_exec_02_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_02_t { urados_code_type -urados_app_code_02_t -urados_app_exec_02_t }:dir { read search open getattr };
+neverallow urados_app_02_t { urados_data_type -urados_app_data_02_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_02_t { urados_data_type -urados_app_data_02_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_02_t { urados_app_code_02_t urados_app_exec_02_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_02_t urados_app_code_02_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_02_t urados_app_data_02_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_02_t { file_type -urados_app_code_02_t -urados_app_exec_02_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_02_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 03 neverallows --------------------------------------
+neverallow urados_app_03_t { urados_code_type -urados_app_code_03_t -urados_app_exec_03_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_03_t { urados_code_type -urados_app_code_03_t -urados_app_exec_03_t }:dir { read search open getattr };
+neverallow urados_app_03_t { urados_data_type -urados_app_data_03_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_03_t { urados_data_type -urados_app_data_03_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_03_t { urados_app_code_03_t urados_app_exec_03_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_03_t urados_app_code_03_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_03_t urados_app_data_03_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_03_t { file_type -urados_app_code_03_t -urados_app_exec_03_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_03_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 04 neverallows --------------------------------------
+neverallow urados_app_04_t { urados_code_type -urados_app_code_04_t -urados_app_exec_04_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_04_t { urados_code_type -urados_app_code_04_t -urados_app_exec_04_t }:dir { read search open getattr };
+neverallow urados_app_04_t { urados_data_type -urados_app_data_04_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_04_t { urados_data_type -urados_app_data_04_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_04_t { urados_app_code_04_t urados_app_exec_04_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_04_t urados_app_code_04_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_04_t urados_app_data_04_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_04_t { file_type -urados_app_code_04_t -urados_app_exec_04_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_04_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 05 neverallows --------------------------------------
+neverallow urados_app_05_t { urados_code_type -urados_app_code_05_t -urados_app_exec_05_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_05_t { urados_code_type -urados_app_code_05_t -urados_app_exec_05_t }:dir { read search open getattr };
+neverallow urados_app_05_t { urados_data_type -urados_app_data_05_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_05_t { urados_data_type -urados_app_data_05_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_05_t { urados_app_code_05_t urados_app_exec_05_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_05_t urados_app_code_05_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_05_t urados_app_data_05_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_05_t { file_type -urados_app_code_05_t -urados_app_exec_05_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_05_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 06 neverallows --------------------------------------
+neverallow urados_app_06_t { urados_code_type -urados_app_code_06_t -urados_app_exec_06_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_06_t { urados_code_type -urados_app_code_06_t -urados_app_exec_06_t }:dir { read search open getattr };
+neverallow urados_app_06_t { urados_data_type -urados_app_data_06_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_06_t { urados_data_type -urados_app_data_06_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_06_t { urados_app_code_06_t urados_app_exec_06_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_06_t urados_app_code_06_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_06_t urados_app_data_06_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_06_t { file_type -urados_app_code_06_t -urados_app_exec_06_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_06_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 07 neverallows --------------------------------------
+neverallow urados_app_07_t { urados_code_type -urados_app_code_07_t -urados_app_exec_07_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_07_t { urados_code_type -urados_app_code_07_t -urados_app_exec_07_t }:dir { read search open getattr };
+neverallow urados_app_07_t { urados_data_type -urados_app_data_07_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_07_t { urados_data_type -urados_app_data_07_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_07_t { urados_app_code_07_t urados_app_exec_07_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_07_t urados_app_code_07_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_07_t urados_app_data_07_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_07_t { file_type -urados_app_code_07_t -urados_app_exec_07_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_07_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 08 neverallows --------------------------------------
+neverallow urados_app_08_t { urados_code_type -urados_app_code_08_t -urados_app_exec_08_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_08_t { urados_code_type -urados_app_code_08_t -urados_app_exec_08_t }:dir { read search open getattr };
+neverallow urados_app_08_t { urados_data_type -urados_app_data_08_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_08_t { urados_data_type -urados_app_data_08_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_08_t { urados_app_code_08_t urados_app_exec_08_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_08_t urados_app_code_08_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_08_t urados_app_data_08_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_08_t { file_type -urados_app_code_08_t -urados_app_exec_08_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_08_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 09 neverallows --------------------------------------
+neverallow urados_app_09_t { urados_code_type -urados_app_code_09_t -urados_app_exec_09_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_09_t { urados_code_type -urados_app_code_09_t -urados_app_exec_09_t }:dir { read search open getattr };
+neverallow urados_app_09_t { urados_data_type -urados_app_data_09_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_09_t { urados_data_type -urados_app_data_09_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_09_t { urados_app_code_09_t urados_app_exec_09_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_09_t urados_app_code_09_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_09_t urados_app_data_09_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_09_t { file_type -urados_app_code_09_t -urados_app_exec_09_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_09_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 10 neverallows --------------------------------------
+neverallow urados_app_10_t { urados_code_type -urados_app_code_10_t -urados_app_exec_10_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_10_t { urados_code_type -urados_app_code_10_t -urados_app_exec_10_t }:dir { read search open getattr };
+neverallow urados_app_10_t { urados_data_type -urados_app_data_10_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_10_t { urados_data_type -urados_app_data_10_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_10_t { urados_app_code_10_t urados_app_exec_10_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_10_t urados_app_code_10_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_10_t urados_app_data_10_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_10_t { file_type -urados_app_code_10_t -urados_app_exec_10_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_10_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 11 neverallows --------------------------------------
+neverallow urados_app_11_t { urados_code_type -urados_app_code_11_t -urados_app_exec_11_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_11_t { urados_code_type -urados_app_code_11_t -urados_app_exec_11_t }:dir { read search open getattr };
+neverallow urados_app_11_t { urados_data_type -urados_app_data_11_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_11_t { urados_data_type -urados_app_data_11_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_11_t { urados_app_code_11_t urados_app_exec_11_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_11_t urados_app_code_11_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_11_t urados_app_data_11_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_11_t { file_type -urados_app_code_11_t -urados_app_exec_11_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_11_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 12 neverallows --------------------------------------
+neverallow urados_app_12_t { urados_code_type -urados_app_code_12_t -urados_app_exec_12_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_12_t { urados_code_type -urados_app_code_12_t -urados_app_exec_12_t }:dir { read search open getattr };
+neverallow urados_app_12_t { urados_data_type -urados_app_data_12_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_12_t { urados_data_type -urados_app_data_12_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_12_t { urados_app_code_12_t urados_app_exec_12_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_12_t urados_app_code_12_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_12_t urados_app_data_12_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_12_t { file_type -urados_app_code_12_t -urados_app_exec_12_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_12_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 13 neverallows --------------------------------------
+neverallow urados_app_13_t { urados_code_type -urados_app_code_13_t -urados_app_exec_13_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_13_t { urados_code_type -urados_app_code_13_t -urados_app_exec_13_t }:dir { read search open getattr };
+neverallow urados_app_13_t { urados_data_type -urados_app_data_13_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_13_t { urados_data_type -urados_app_data_13_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_13_t { urados_app_code_13_t urados_app_exec_13_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_13_t urados_app_code_13_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_13_t urados_app_data_13_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_13_t { file_type -urados_app_code_13_t -urados_app_exec_13_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_13_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 14 neverallows --------------------------------------
+neverallow urados_app_14_t { urados_code_type -urados_app_code_14_t -urados_app_exec_14_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_14_t { urados_code_type -urados_app_code_14_t -urados_app_exec_14_t }:dir { read search open getattr };
+neverallow urados_app_14_t { urados_data_type -urados_app_data_14_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_14_t { urados_data_type -urados_app_data_14_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_14_t { urados_app_code_14_t urados_app_exec_14_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_14_t urados_app_code_14_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_14_t urados_app_data_14_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_14_t { file_type -urados_app_code_14_t -urados_app_exec_14_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_14_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 15 neverallows --------------------------------------
+neverallow urados_app_15_t { urados_code_type -urados_app_code_15_t -urados_app_exec_15_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_15_t { urados_code_type -urados_app_code_15_t -urados_app_exec_15_t }:dir { read search open getattr };
+neverallow urados_app_15_t { urados_data_type -urados_app_data_15_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_15_t { urados_data_type -urados_app_data_15_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_15_t { urados_app_code_15_t urados_app_exec_15_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_15_t urados_app_code_15_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_15_t urados_app_data_15_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_15_t { file_type -urados_app_code_15_t -urados_app_exec_15_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_15_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 16 neverallows --------------------------------------
+neverallow urados_app_16_t { urados_code_type -urados_app_code_16_t -urados_app_exec_16_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_16_t { urados_code_type -urados_app_code_16_t -urados_app_exec_16_t }:dir { read search open getattr };
+neverallow urados_app_16_t { urados_data_type -urados_app_data_16_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_16_t { urados_data_type -urados_app_data_16_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_16_t { urados_app_code_16_t urados_app_exec_16_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_16_t urados_app_code_16_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_16_t urados_app_data_16_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_16_t { file_type -urados_app_code_16_t -urados_app_exec_16_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_16_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 17 neverallows --------------------------------------
+neverallow urados_app_17_t { urados_code_type -urados_app_code_17_t -urados_app_exec_17_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_17_t { urados_code_type -urados_app_code_17_t -urados_app_exec_17_t }:dir { read search open getattr };
+neverallow urados_app_17_t { urados_data_type -urados_app_data_17_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_17_t { urados_data_type -urados_app_data_17_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_17_t { urados_app_code_17_t urados_app_exec_17_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_17_t urados_app_code_17_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_17_t urados_app_data_17_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_17_t { file_type -urados_app_code_17_t -urados_app_exec_17_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_17_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 18 neverallows --------------------------------------
+neverallow urados_app_18_t { urados_code_type -urados_app_code_18_t -urados_app_exec_18_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_18_t { urados_code_type -urados_app_code_18_t -urados_app_exec_18_t }:dir { read search open getattr };
+neverallow urados_app_18_t { urados_data_type -urados_app_data_18_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_18_t { urados_data_type -urados_app_data_18_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_18_t { urados_app_code_18_t urados_app_exec_18_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_18_t urados_app_code_18_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_18_t urados_app_data_18_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_18_t { file_type -urados_app_code_18_t -urados_app_exec_18_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_18_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 19 neverallows --------------------------------------
+neverallow urados_app_19_t { urados_code_type -urados_app_code_19_t -urados_app_exec_19_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_19_t { urados_code_type -urados_app_code_19_t -urados_app_exec_19_t }:dir { read search open getattr };
+neverallow urados_app_19_t { urados_data_type -urados_app_data_19_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_19_t { urados_data_type -urados_app_data_19_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_19_t { urados_app_code_19_t urados_app_exec_19_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_19_t urados_app_code_19_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_19_t urados_app_data_19_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_19_t { file_type -urados_app_code_19_t -urados_app_exec_19_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_19_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 20 neverallows --------------------------------------
+neverallow urados_app_20_t { urados_code_type -urados_app_code_20_t -urados_app_exec_20_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_20_t { urados_code_type -urados_app_code_20_t -urados_app_exec_20_t }:dir { read search open getattr };
+neverallow urados_app_20_t { urados_data_type -urados_app_data_20_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_20_t { urados_data_type -urados_app_data_20_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_20_t { urados_app_code_20_t urados_app_exec_20_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_20_t urados_app_code_20_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_20_t urados_app_data_20_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_20_t { file_type -urados_app_code_20_t -urados_app_exec_20_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_20_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 21 neverallows --------------------------------------
+neverallow urados_app_21_t { urados_code_type -urados_app_code_21_t -urados_app_exec_21_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_21_t { urados_code_type -urados_app_code_21_t -urados_app_exec_21_t }:dir { read search open getattr };
+neverallow urados_app_21_t { urados_data_type -urados_app_data_21_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_21_t { urados_data_type -urados_app_data_21_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_21_t { urados_app_code_21_t urados_app_exec_21_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_21_t urados_app_code_21_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_21_t urados_app_data_21_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_21_t { file_type -urados_app_code_21_t -urados_app_exec_21_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_21_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 22 neverallows --------------------------------------
+neverallow urados_app_22_t { urados_code_type -urados_app_code_22_t -urados_app_exec_22_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_22_t { urados_code_type -urados_app_code_22_t -urados_app_exec_22_t }:dir { read search open getattr };
+neverallow urados_app_22_t { urados_data_type -urados_app_data_22_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_22_t { urados_data_type -urados_app_data_22_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_22_t { urados_app_code_22_t urados_app_exec_22_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_22_t urados_app_code_22_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_22_t urados_app_data_22_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_22_t { file_type -urados_app_code_22_t -urados_app_exec_22_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_22_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 23 neverallows --------------------------------------
+neverallow urados_app_23_t { urados_code_type -urados_app_code_23_t -urados_app_exec_23_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_23_t { urados_code_type -urados_app_code_23_t -urados_app_exec_23_t }:dir { read search open getattr };
+neverallow urados_app_23_t { urados_data_type -urados_app_data_23_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_23_t { urados_data_type -urados_app_data_23_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_23_t { urados_app_code_23_t urados_app_exec_23_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_23_t urados_app_code_23_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_23_t urados_app_data_23_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_23_t { file_type -urados_app_code_23_t -urados_app_exec_23_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_23_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 24 neverallows --------------------------------------
+neverallow urados_app_24_t { urados_code_type -urados_app_code_24_t -urados_app_exec_24_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_24_t { urados_code_type -urados_app_code_24_t -urados_app_exec_24_t }:dir { read search open getattr };
+neverallow urados_app_24_t { urados_data_type -urados_app_data_24_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_24_t { urados_data_type -urados_app_data_24_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_24_t { urados_app_code_24_t urados_app_exec_24_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_24_t urados_app_code_24_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_24_t urados_app_data_24_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_24_t { file_type -urados_app_code_24_t -urados_app_exec_24_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_24_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 25 neverallows --------------------------------------
+neverallow urados_app_25_t { urados_code_type -urados_app_code_25_t -urados_app_exec_25_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_25_t { urados_code_type -urados_app_code_25_t -urados_app_exec_25_t }:dir { read search open getattr };
+neverallow urados_app_25_t { urados_data_type -urados_app_data_25_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_25_t { urados_data_type -urados_app_data_25_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_25_t { urados_app_code_25_t urados_app_exec_25_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_25_t urados_app_code_25_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_25_t urados_app_data_25_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_25_t { file_type -urados_app_code_25_t -urados_app_exec_25_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_25_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 26 neverallows --------------------------------------
+neverallow urados_app_26_t { urados_code_type -urados_app_code_26_t -urados_app_exec_26_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_26_t { urados_code_type -urados_app_code_26_t -urados_app_exec_26_t }:dir { read search open getattr };
+neverallow urados_app_26_t { urados_data_type -urados_app_data_26_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_26_t { urados_data_type -urados_app_data_26_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_26_t { urados_app_code_26_t urados_app_exec_26_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_26_t urados_app_code_26_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_26_t urados_app_data_26_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_26_t { file_type -urados_app_code_26_t -urados_app_exec_26_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_26_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 27 neverallows --------------------------------------
+neverallow urados_app_27_t { urados_code_type -urados_app_code_27_t -urados_app_exec_27_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_27_t { urados_code_type -urados_app_code_27_t -urados_app_exec_27_t }:dir { read search open getattr };
+neverallow urados_app_27_t { urados_data_type -urados_app_data_27_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_27_t { urados_data_type -urados_app_data_27_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_27_t { urados_app_code_27_t urados_app_exec_27_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_27_t urados_app_code_27_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_27_t urados_app_data_27_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_27_t { file_type -urados_app_code_27_t -urados_app_exec_27_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_27_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 28 neverallows --------------------------------------
+neverallow urados_app_28_t { urados_code_type -urados_app_code_28_t -urados_app_exec_28_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_28_t { urados_code_type -urados_app_code_28_t -urados_app_exec_28_t }:dir { read search open getattr };
+neverallow urados_app_28_t { urados_data_type -urados_app_data_28_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_28_t { urados_data_type -urados_app_data_28_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_28_t { urados_app_code_28_t urados_app_exec_28_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_28_t urados_app_code_28_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_28_t urados_app_data_28_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_28_t { file_type -urados_app_code_28_t -urados_app_exec_28_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_28_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 29 neverallows --------------------------------------
+neverallow urados_app_29_t { urados_code_type -urados_app_code_29_t -urados_app_exec_29_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_29_t { urados_code_type -urados_app_code_29_t -urados_app_exec_29_t }:dir { read search open getattr };
+neverallow urados_app_29_t { urados_data_type -urados_app_data_29_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_29_t { urados_data_type -urados_app_data_29_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_29_t { urados_app_code_29_t urados_app_exec_29_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_29_t urados_app_code_29_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_29_t urados_app_data_29_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_29_t { file_type -urados_app_code_29_t -urados_app_exec_29_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_29_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 30 neverallows --------------------------------------
+neverallow urados_app_30_t { urados_code_type -urados_app_code_30_t -urados_app_exec_30_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_30_t { urados_code_type -urados_app_code_30_t -urados_app_exec_30_t }:dir { read search open getattr };
+neverallow urados_app_30_t { urados_data_type -urados_app_data_30_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_30_t { urados_data_type -urados_app_data_30_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_30_t { urados_app_code_30_t urados_app_exec_30_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_30_t urados_app_code_30_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_30_t urados_app_data_30_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_30_t { file_type -urados_app_code_30_t -urados_app_exec_30_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_30_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 31 neverallows --------------------------------------
+neverallow urados_app_31_t { urados_code_type -urados_app_code_31_t -urados_app_exec_31_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_31_t { urados_code_type -urados_app_code_31_t -urados_app_exec_31_t }:dir { read search open getattr };
+neverallow urados_app_31_t { urados_data_type -urados_app_data_31_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_31_t { urados_data_type -urados_app_data_31_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_31_t { urados_app_code_31_t urados_app_exec_31_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_31_t urados_app_code_31_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_31_t urados_app_data_31_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_31_t { file_type -urados_app_code_31_t -urados_app_exec_31_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_31_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- user app slot 32 neverallows --------------------------------------
+neverallow urados_app_32_t { urados_code_type -urados_app_code_32_t -urados_app_exec_32_t }:file { read execute execute_no_trans entrypoint map open getattr };
+neverallow urados_app_32_t { urados_code_type -urados_app_code_32_t -urados_app_exec_32_t }:dir { read search open getattr };
+neverallow urados_app_32_t { urados_data_type -urados_app_data_32_t }:file { read write create append unlink rename execute execute_no_trans entrypoint map open getattr setattr };
+neverallow urados_app_32_t { urados_data_type -urados_app_data_32_t }:dir { read write search open create add_name remove_name rename rmdir reparent unlink getattr setattr };
+neverallow urados_app_32_t { urados_app_code_32_t urados_app_exec_32_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_app_32_t urados_app_code_32_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_app_32_t urados_app_data_32_t:file { execute execute_no_trans entrypoint };
+neverallow urados_app_32_t { file_type -urados_app_code_32_t -urados_app_exec_32_t -urados_user_bin_t -urados_lib_type }:file { execute execute_no_trans entrypoint };
+neverallow urados_app_32_t urados_lib_type:file { entrypoint execute_no_trans };
+
+# -- system app slot 01 neverallows ------------------------------------
+neverallow urados_sysapp_01_t { urados_sysapp_code_01_t urados_sysapp_exec_01_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_01_t urados_sysapp_code_01_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_01_t { file_type -urados_sysapp_code_01_t -urados_sysapp_exec_01_t -urados_sysapp_data_01_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 02 neverallows ------------------------------------
+neverallow urados_sysapp_02_t { urados_sysapp_code_02_t urados_sysapp_exec_02_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_02_t urados_sysapp_code_02_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_02_t { file_type -urados_sysapp_code_02_t -urados_sysapp_exec_02_t -urados_sysapp_data_02_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 03 neverallows ------------------------------------
+neverallow urados_sysapp_03_t { urados_sysapp_code_03_t urados_sysapp_exec_03_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_03_t urados_sysapp_code_03_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_03_t { file_type -urados_sysapp_code_03_t -urados_sysapp_exec_03_t -urados_sysapp_data_03_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 04 neverallows ------------------------------------
+neverallow urados_sysapp_04_t { urados_sysapp_code_04_t urados_sysapp_exec_04_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_04_t urados_sysapp_code_04_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_04_t { file_type -urados_sysapp_code_04_t -urados_sysapp_exec_04_t -urados_sysapp_data_04_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 05 neverallows ------------------------------------
+neverallow urados_sysapp_05_t { urados_sysapp_code_05_t urados_sysapp_exec_05_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_05_t urados_sysapp_code_05_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_05_t { file_type -urados_sysapp_code_05_t -urados_sysapp_exec_05_t -urados_sysapp_data_05_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 06 neverallows ------------------------------------
+neverallow urados_sysapp_06_t { urados_sysapp_code_06_t urados_sysapp_exec_06_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_06_t urados_sysapp_code_06_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_06_t { file_type -urados_sysapp_code_06_t -urados_sysapp_exec_06_t -urados_sysapp_data_06_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 07 neverallows ------------------------------------
+neverallow urados_sysapp_07_t { urados_sysapp_code_07_t urados_sysapp_exec_07_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_07_t urados_sysapp_code_07_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_07_t { file_type -urados_sysapp_code_07_t -urados_sysapp_exec_07_t -urados_sysapp_data_07_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# -- system app slot 08 neverallows ------------------------------------
+neverallow urados_sysapp_08_t { urados_sysapp_code_08_t urados_sysapp_exec_08_t }:file { write create append unlink rename setattr relabelfrom relabelto };
+neverallow urados_sysapp_08_t urados_sysapp_code_08_t:dir { write create add_name remove_name rename rmdir reparent unlink setattr relabelfrom relabelto mounton };
+neverallow urados_sysapp_08_t { file_type -urados_sysapp_code_08_t -urados_sysapp_exec_08_t -urados_sysapp_data_08_t -urados_lib_type -urados_user_bin_t -urados_system_bin_t }:file { execute execute_no_trans entrypoint };
+
+# END GENERATED SLOTS

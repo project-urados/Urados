@@ -1,48 +1,50 @@
 # Urados file contexts (paired with urados.te).
 #
 # Format: <path regex>  <context>
-# restorecon uses the longest matching path, so the specific
-# /data/app/<app>/data and /run/app/<app> rules win over their parents.
+# restorecon uses the longest matching path, so the specific rules below win
+# over their parents.
 #
-# NOTE on entrypoints: every file under /run/app/<app> is labelled
-# urados_code_t here. The manifest entry must additionally be labelled
-# urados_app_exec_t (user app) or urados_system_exec_t (system app) by
-# urpkg right after extraction, or the urpkg_t -> app domain transition
-# will not fire. See README.md, "urpkg integration TODOs". A blanket
-# `restorecon -R /run/app` would undo that entrypoint label; exclude it.
+# Per-app slot labels are NOT assigned here. A path such as /run/app/<name>
+# has no fixed slot, so the regexes below label every app object with the
+# fail-closed "unassigned" type. urpkg must relabel the app's files and data
+# to the slot types chosen for that app (see README.md, "Labelling contract").
+# A blanket `restorecon -R` therefore cannot grant any app access: it resets
+# app objects to unassigned, and an unassigned payload cannot execute.
 
 # Init + package manager binaries.
-# Top-level `make install` puts urpkg/urdev/usysctl in
-# $(PREFIX)/bin with PREFIX=/urados/local. uinit's on-device path is
-# site-defined; both conventional locations are listed.
+# Top-level `make install` puts urpkg/urdev/usysctl in $(PREFIX)/bin with
+# PREFIX=/urados/local. uinit's on-device path is site-defined; both
+# conventional locations are listed.
 /urados/sbin/uinit			--	system_u:object_r:uinit_exec_t:s0
 /sbin/uinit				--	system_u:object_r:uinit_exec_t:s0
-/urados/local/bin/urpkg		--	system_u:object_r:urpkg_exec_t:s0
+/urados/local/bin/urpkg			--	system_u:object_r:urpkg_exec_t:s0
 /urados/bin/urpkg			--	system_u:object_r:urpkg_exec_t:s0
 /usr/local/bin/urpkg			--	system_u:object_r:urpkg_exec_t:s0
-/urados/local/bin/urdev		--	system_u:object_r:urdev_exec_t:s0
+/urados/local/bin/urdev			--	system_u:object_r:urdev_exec_t:s0
 /usr/local/bin/urdev			--	system_u:object_r:urdev_exec_t:s0
 
-# Shared utility dirs on the PATHs urpkg sets for apps.
-# User apps: PATH=/urados/bin/user
-/urados/bin/user(/.*)?		system_u:object_r:urados_user_bin_t:s0
-# System apps: PATH=/urados/bin/system:/urados/bin/user:...
+# Shared utility folders. User apps get PATH=/urados/bin/user. System apps get
+# PATH=/urados/bin/system:/urados/bin/user. Both are admin-owned and read-only
+# to app domains. Only urados_user_bin_t is executable by user apps.
+/urados/bin/user(/.*)?			system_u:object_r:urados_user_bin_t:s0
 /urados/bin/system(/.*)?		system_u:object_r:urados_system_bin_t:s0
 
 # Trusted package store (root-only): archives, staging, locks.
 /data/app_progs(/.*)?			system_u:object_r:urados_pkg_t:s0
 /data/app_progs/\.locks(/.*)?		system_u:object_r:urados_pkg_lock_t:s0
 
-# Per-app persistent data. Parent dirs are traverse-only for apps;
-# only the data/ subtree itself is app-writable.
+# Per-app persistent data. Parents are traverse-only for apps. The data home
+# of each app is unassigned until urpkg gives it the app's slot data type.
 /data/app(/.*)?				system_u:object_r:urados_appdir_t:s0
-/data/app/[^/]+/data(/.*)?		system_u:object_r:urados_data_t:s0
+/data/app/[^/]+/data(/.*)?		system_u:object_r:urados_unassigned_data_t:s0
 
-# Runtime payload tree (volatile tmpfs, re-extracted on every start).
-/run/app					system_u:object_r:urados_run_t:s0
-/run/app/[^/]+(/.*)?			system_u:object_r:urados_code_t:s0
+# Runtime payload tree (volatile tmpfs, re-extracted on every start). The
+# /run/app parent is fixed. Each app's tree is unassigned until urpkg labels
+# it with the app's slot code types. The parent is never re-labelled by urpkg.
+/run/app				system_u:object_r:urados_run_t:s0
+/run/app/[^/]+(/.*)?			system_u:object_r:urados_unassigned_code_t:s0
 
-# Signing trust roots. Kept as two distinct types so policy can tell
-# user-app CAs from system-app CAs; urpkg must never mix them.
+# Signing trust roots. Kept as two distinct types so policy can tell user-app
+# CAs from system-app CAs; urpkg must never mix them.
 /etc/urados/keys(/.*)?			system_u:object_r:urados_keys_t:s0
 /etc/urados/system-keys(/.*)?		system_u:object_r:urados_system_keys_t:s0

@@ -7,3 +7,6 @@ pkg_mgr/build/
 init/build/
 usysctl/build/
 sys-fw-manager/build/
+
+# SELinux policy build output
+selinux/build/
