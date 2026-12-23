@@ -46,7 +46,6 @@ require {
     attribute can_relabelto_binary_policy;
     type root_t;
     type etc_t;
-    type usr_t;
     type lib_t;
     type ld_so_t;
     type textrel_shlib_t;
@@ -293,7 +292,6 @@ allow urados_app_domain urados_appdir_t:dir { search getattr };
 # Libraries are mapped as code and are never run as programs (see neverallow).
 allow urados_app_domain lib_t:dir { search getattr };
 allow urados_app_domain lib_t:file { read execute open getattr map };
-allow urados_app_domain usr_t:dir { search getattr };
 allow urados_app_domain etc_t:dir { search getattr };
 allow urados_app_domain etc_t:file { read open getattr };
 allow urados_app_domain root_t:dir { search getattr };

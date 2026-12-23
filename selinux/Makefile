@@ -27,6 +27,7 @@ POLICY   := $(BUILD)/policy.33
 BASE_DIR ?= $(BUILD)/refbase
 BASE_PP  ?= $(BASE_DIR)/base.pp
 BASE_EXTRA ?= $(BASE_DIR)/unconfined.pp
+BASE_MODULE_DIR ?=
 
 PYTHON   ?= python3
 
@@ -75,9 +76,10 @@ relabel:
 	restorecon -v /run/app /data/app 2>/dev/null || true
 
 refbase:
+	@test -n "$(BASE_MODULE_DIR)" || { echo "refbase: set BASE_MODULE_DIR to the directory containing base.pp.bz2 and unconfined.pp.bz2"; exit 1; }
 	mkdir -p $(BASE_DIR)
-	for f in /usr/share/selinux/default/base.pp.bz2 /usr/share/selinux/default/unconfined.pp.bz2; do \
-		bzip2 -dc "$$f" > $(BASE_DIR)/$$(basename "$$f" .pp.bz2).pp; done
+	for f in base unconfined; do \
+		bzip2 -dc "$(BASE_MODULE_DIR)/$$f.pp.bz2" > $(BASE_DIR)/$$f.pp || exit 1; done
 
 clean:
 	rm -rf $(BUILD)

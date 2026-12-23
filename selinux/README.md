@@ -1,4 +1,4 @@
-# Urados SELinux base policy
+# Urados SELinux policy module
 
 Standalone SELinux policy module (`urados.te`) for Urados apps. It encodes
 the app isolation rules for user apps and system apps. It is not a complete
@@ -22,16 +22,21 @@ Requires `checkpolicy`, `policycoreutils` (`semodule_package`), `semodule-utils`
 
 ```sh
 make -C selinux check          # regenerate check + compile (MLS)
-make -C selinux refbase        # unpack the reference base modules into build/refbase
+make -C selinux refbase BASE_MODULE_DIR=<matching-module-directory>
+                               # unpack base.pp.bz2 and unconfined.pp.bz2
 make -C selinux verify         # link against the base, expand, run verify_policy.py
 sudo make -C selinux install   # semodule -i urados.pp on an SELinux target
 sudo make -C selinux relabel   # restorecon the fixed trees (never /run/app or /data/app recursively)
 ```
 
 The module is compiled with `checkmodule -M` because the reference base is
-MLS. `make verify` links against the base; `neverallow` rules are checked at
-link and expand time, so a forbidden grant fails the build. The verifier
-currently passes 5,284 checks across 32 user slots and 8 system slots.
+MLS. `BASE_MODULE_DIR` must point to the modules for the same policy that will
+be active on the target. Linking against a different or incomplete base can
+produce unresolved-type errors in generated CIL (for example, unresolved
+members of `urados_lib_type`). `make verify` links against that base;
+`neverallow` rules are checked at link and expand time, so a forbidden grant
+fails the build. Against the Ubuntu reference MLS base used here, the verifier
+passes 5,284 checks across 32 user slots and 8 system slots.
 
 ## Model
 
@@ -51,7 +56,8 @@ There are 32 user slots and 8 system slots. Change the counts in
 
 - Executes only its own entrypoint and payload, and the shared user binaries
   in `urados_user_bin_t` (`/urados/bin/user`). Libraries are mapped as code,
-  never run as programs.
+  never run as programs. They are tracked through `urados_lib_type`, which
+  includes library and loader types defined by the base policy.
 - Reads its own payload. Never writes, creates, renames, or relabels its own
   payload or entrypoint.
 - Reads and writes its own data. Never executes its data.
@@ -106,9 +112,11 @@ steps. This is not yet implemented in the C code.
   every slot's payload and data during labelling and extraction.
 - **No network policy for apps and no `usysctl` / `sys-fw-manager` domains.**
   HTTPS install needs a grant that is not in this module yet.
-- **Base types are assumed.** The module expects a base policy that provides
-  the types listed in the `require` block. Linking was tested against the
-  Ubuntu reference base (MLS).
+- **Base types are assumed.** The module expects the system types and
+  attributes listed in the `require` block, including library and loader types.
+  If the target base does not define them, use a compatible base policy or
+  deliberately adapt the policy to that platform; do not invent duplicate
+  definitions for system-owned types.
 - **Socket `open` is not in the reference base**, so socket rules omit it.
 - **The verifier checks the grants it lists.** It does not prove the full
   policy. Compile-time `neverallow` rules and the labelling contract are the

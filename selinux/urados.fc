@@ -19,9 +19,7 @@
 /sbin/uinit				--	system_u:object_r:uinit_exec_t:s0
 /urados/local/bin/urpkg			--	system_u:object_r:urpkg_exec_t:s0
 /urados/bin/urpkg			--	system_u:object_r:urpkg_exec_t:s0
-/usr/local/bin/urpkg			--	system_u:object_r:urpkg_exec_t:s0
 /urados/local/bin/urdev			--	system_u:object_r:urdev_exec_t:s0
-/usr/local/bin/urdev			--	system_u:object_r:urdev_exec_t:s0
 
 # Shared utility folders. User apps get PATH=/urados/bin/user. System apps get
 # PATH=/urados/bin/system:/urados/bin/user. Both are admin-owned and read-only
