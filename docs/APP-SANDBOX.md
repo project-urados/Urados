@@ -1,6 +1,6 @@
 # App filesystem and execution model
 
-Urados gives each app exactly one Unix user. App users share the global primary group `users`; there are no per-app Unix groups. Access isolation uses ordinary Unix ownership, mode bits, distinct UIDs, and the kernel `no_new_privs` flag. POSIX ACLs and mandatory access control are not used by the package manager.
+Urados gives each app exactly one Unix user and one dedicated primary group, both named after the package. Access isolation uses ordinary Unix ownership, mode bits, distinct UIDs/GIDs, and the kernel `no_new_privs` flag. POSIX ACLs and mandatory access control are not used by the package manager.
 
 An app's name is both its Unix user name and its folder and file name on ext4, so it must match `[a-z_][a-z0-9_-]*` and be at most 32 bytes. Names containing `/`, `.`, upper case, spaces or control characters are refused before any account or file is created.
 
@@ -13,13 +13,13 @@ An app's name is both its Unix user name and its folder and file name on ext4, s
 | `/data/app_progs/.locks` | `root:root`, `0700` | Per-app locks serialize installation and each start's verification, extraction, and launch. |
 | `/data/app_progs/<app>.zip` | `root:root`, `0600` | Trusted signed package archive. |
 | `/data/app` | `root:root`, `0711` | Traversal-only parent. |
-| `/data/app/<app>` | `root:users`, `0710` | Protected app parent; app users can traverse but cannot list or replace its entries. |
+| `/data/app/<app>` | `root:<app>`, `0710` | Protected app parent; the app can traverse but cannot list or replace its entries. |
 | `/data/app/<app>/data` | `<app-UID>:root`, `0700` | Persistent app-private writable data; group and other have no permissions. |
 | `/run` | `root:root`, `0755` tmpfs | Init-managed volatile filesystem; must be a real directory/mountpoint, not an app-owned symlink. |
 | `/run/app` | `root:root`, `0711` | Created and secured by init at boot; `urpkg start` only validates it. |
 | `/run/app/<app>` and payload entries | `<app-UID>:root`, `0570` | Freshly verified runtime payload; app-owner gets `r-x`, GID 0 gets `rwx`, other gets no access. |
 
-App processes have their own UID and exactly the shared `users` group, not GID 0. When the process UID matches a file's owner, Unix permission checks use the owner bits, so the runtime's GID-0 `rwx` group permissions do not give the app write access under the initial `0570` modes. The root-owned `/run/app` parent is not writable by apps, which prevents an app from replacing its top-level runtime entry. If `/data` is absent, the package manager creates it as root:root mode `0711`; an existing `/data` must be root-owned and not writable by group or others, and its group/mode are preserved so mounted data filesystems are not unexpectedly changed. Persistent data is stored separately at `/data/app/<app>/data` and is created with no group or other permissions.
+App processes have their own UID and exactly their dedicated primary group, not GID 0. When the process UID matches a file's owner, Unix permission checks use the owner bits, so the runtime's GID-0 `rwx` group permissions do not give the app write access under the initial `0570` modes. The root-owned `/run/app` parent is not writable by apps, which prevents an app from replacing its top-level runtime entry. If `/data` is absent, the package manager creates it as root:root mode `0711`; an existing `/data` must be root-owned and not writable by group or others, and its group/mode are preserved so mounted data filesystems are not unexpectedly changed. Persistent data is stored separately at `/data/app/<app>/data` and is created with no group or other permissions.
 
 ## Package lifecycle and process start
 
@@ -45,9 +45,9 @@ Each app process is started by the root `urpkg` process in a forked child that:
 
 The UID/GID drop and `no_new_privs` are the privilege boundary.
 
-## System apps are outside this model
+## System apps use the same confinement model
 
-A system app (`<system>true</system>` in its signed manifest, installed with `urpkg install --system`) is not confined by any of the mechanisms above. It has no UID of its own, no account, no `/data/app/<name>` data home, and it runs as root without `no_new_privs`. Its runtime tree under `/run/app/<name>` is owned by `root:root`, not by an app UID. It can read and write any file the root user can reach. Its trust comes only from the system CA roots in `/etc/urados/system-keys/`, which are separate from the user roots in `/etc/urados/keys/`. See [Package manager and developer tools](PACKAGE-MANAGER.md#system-apps) for the publishing and install steps.
+A system app (`<system>true</system>` in its signed manifest, installed with `urpkg install --system`) uses the same UID/GID, private data, runtime ownership, and `no_new_privs` confinement as a user app. It differs by using the separate system CA roots in `/etc/urados/system-keys/` and receiving the broader system command PATH. It cannot read another app's private data or write root-owned system/code paths through ordinary DAC permissions. See [Package manager and developer tools](PACKAGE-MANAGER.md#system-apps) for the publishing and install steps.
 
 The rest of this document describes user apps only.
 
@@ -67,6 +67,6 @@ The `--root DIR` staging mode is not a security boundary. It uses a plain chroot
 
 ## Migration and verification
 
-Existing installations that used the old persistent `system_cache` directories or ACL-based data homes need migration. Keep the root-protected archive at `/data/app_progs/<app>.zip`, recreate `/data/app/<app>/data` as owned by that app UID with group 0 and mode `0700`, and remove obsolete `system_cache` trees after verifying that any app-created files which must persist are backed up. Reboot or clear old runtime entries under `/run/app` after upgrading. Existing SELinux mappings (`<name>_u`) or per-app groups also need manual cleanup; ensure app accounts have primary group `users` and remove obsolete group or SELinux records only when safe. `urpkg` does not migrate old ACLs or SELinux records automatically.
+Existing installations that used the old persistent `system_cache` directories or ACL-based data homes need migration. Keep the root-protected archive at `/data/app_progs/<app>.zip`, recreate `/data/app/<app>/data` as owned by that app UID with group 0 and mode `0700`, and remove obsolete `system_cache` trees after verifying that any app-created files which must persist are backed up. Reboot or clear old runtime entries under `/run/app` after upgrading. Existing SELinux mappings (`<name>_u`) or shared-group records also need manual cleanup; ensure every app account has a dedicated primary group with the same name. `urpkg` does not migrate old ACLs or SELinux records automatically.
 
-Run `make test` for certificate and filesystem end-to-end coverage. The end-to-end suite needs passwordless `sudo`. On the target, verify the `/run` filesystem is writable by root and volatile, each app runs as its own UID with group `users`, runtime trees have owner app UID/group 0/mode `0570`, private data homes have owner app UID/group 0/mode `0700`, and another app cannot access them by default. Passing staged tests does not prove the host's account, mount, or filesystem configuration.
+Run `make test` for certificate and filesystem end-to-end coverage. The end-to-end suite needs passwordless `sudo`. On the target, verify the `/run` filesystem is writable by root and volatile, each app runs as its own UID with only its dedicated primary group, runtime trees have owner app UID/group 0/mode `0570`, private data homes have owner app UID/group 0/mode `0700`, and another app cannot access them by default. Passing staged tests does not prove the host's account, mount, or filesystem configuration.

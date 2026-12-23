@@ -4,8 +4,8 @@
  *   urpkg  - package manager: install / start / verify. Runs as root.
  *   urdev  - developer tool: init / check / keygen / pack.
  *
- * Confinement is UNIX-only: a distinct UID per app, the shared users GID,
- * private UID-owned data, root-group runtime code permissions, and no_new_privs.
+ * Confinement is UNIX-only: a distinct UID and primary GID per app, private
+ * UID-owned data, root-group runtime code permissions, and no_new_privs.
  *
  * Package format: a zip archive containing
  *   manifest.xml             XML manifest (schema in src/manifest.c)
@@ -28,15 +28,15 @@
  *   /data/app_progs/.staging/               root:root 0700   install staging
  *   /data/app_progs/<name>.zip              root:root 0600   trusted package
  *   /data/app/                              root:root 0711   traverse only
- *   /data/app/<name>/                       root:users 0710, parent protected
+ *   /data/app/<name>/                       root:<name> 0710, parent protected
  *   /data/app/<name>/data/                  app UID:root 0700, private data
  *   /run/app/                               root:root 0711, runtime parent
  *   /run/app/<name>/                        app UID:root 0570, verified runtime tree
  *
- * Every app user has the single shared primary group 'users'. Runtime entries
- * are owned by the app UID with group 0: the owner gets read/execute, while
- * root-group operations get read/write/execute. Data homes have no group or
- * other permissions.
+ * Every app has a dedicated primary group with the same name as the app user.
+ * Runtime entries are owned by the app UID with group 0: the owner gets
+ * read/execute, while root-group operations get read/write/execute. Data homes
+ * have no group or other permissions.
  */
 #ifndef URADOS_PKG_H
 #define URADOS_PKG_H
@@ -82,7 +82,6 @@
 #define PKG_APPDATA_DIR    "/data/app"
 #define PKG_APP_DATA_SUBDIR "data"
 #define PKG_RUN_DIR        "/run/app"
-#define PKG_APP_GROUP      "users"            /* primary group of app users */
 #define PKG_USER_UTILS     "/urados/bin/user"
 #define PKG_ZIP_APP_PREFIX "app/"             /* payload prefix inside the zip */
 #define PKG_ENTRY_PREFIX   "system_cache/app/"/* manifest <entry> prefix */
@@ -94,7 +93,7 @@ typedef struct {
     char description[PKG_DESC_MAX + 1];
     char author[PKG_AUTHOR_MAX + 1];
     char entry[PKG_ENTRY_MAX + 1];   /* e.g. system_cache/app/bin/notes */
-    int system;                      /* <system>true</system>: runs as root, see PACKAGE-MANAGER.md */
+    int system;                      /* <system>true</system>: system trust/PATH class, see PACKAGE-MANAGER.md */
 } pkg_manifest;
 
 typedef struct {

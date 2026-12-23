@@ -136,15 +136,16 @@ rm -rf "$T/badname"
 expect_ok "install a signed package" sudo -n "$URPKG" --root "$ROOT" install "$T/notes-1.0.0.zip"
 expect_fail "reinstalling the same package is refused" sudo -n "$URPKG" --root "$ROOT" install "$T/notes-1.0.0.zip"
 expect_eq "app user exists" "1" "$(sudo -n grep -c '^notes:' "$ROOT/etc/passwd")"
-expect_eq "app user's primary group matches the staged users group" "$USERS_GID" "$(awk -F: '$1=="notes"{print $4}' "$ROOT/etc/passwd")"
-expect_eq "app uses the global users primary group only" "$USERS_GID" "$(awk -F: '$1=="notes"{print $4}' "$ROOT/etc/passwd")"
+NOTES_GID=$(awk -F: '$1=="notes"{print $3}' "$ROOT/etc/group")
+expect_eq "app user's primary group matches its dedicated group" "$NOTES_GID" "$(awk -F: '$1=="notes"{print $4}' "$ROOT/etc/passwd")"
+expect_eq "app has a dedicated Unix group" "1" "$(sudo -n grep -c '^notes:' "$ROOT/etc/group")"
 NOTES_UID=$(awk -F: '$1=="notes"{print $3}' "$ROOT/etc/passwd")
-expect_eq "no per-app Unix group is created" "0" "$(sudo -n grep -c '^notes:' "$ROOT/etc/group" || true)"
+expect_eq "app group is not the shared users group" "0" "$([ "$NOTES_GID" = "$USERS_GID" ] && echo 1 || echo 0)"
 expect_eq "existing data root is preserved as root:users 0755" "0:$USERS_GID 755" "$(stat_of "$ROOT/data")"
 expect_eq "trusted copy is root:root 0600" "0:0 600" "$(stat_of "$ROOT/data/app_progs/notes.zip")"
 expect_eq "app_progs is root:root 0700" "0:0 700" "$(stat_of "$ROOT/data/app_progs")"
 expect_eq "per-app lock is root:root 0600" "0:0 600" "$(stat_of "$ROOT/data/app_progs/.locks/app-notes.lock")"
-expect_eq "app parent is root:users 0710" "0:$USERS_GID 710" "$(stat_of "$ROOT/data/app/notes")"
+expect_eq "app parent is root:app-group 0710" "0:$NOTES_GID 710" "$(stat_of "$ROOT/data/app/notes")"
 expect_eq "ordinary app data home is appuid:root 0700" "$NOTES_UID:0 700" "$(stat_of "$ROOT/data/app/notes/data")"
 expect_eq "install does not create a runtime tree before start" "no" "$(sudo -n test -e "$ROOT/run/app/notes" && echo yes || echo no)"
 expect_eq "install does not create the init-managed runtime parent" "no" "$(sudo -n test -e "$ROOT/run/app" && echo yes || echo no)"
@@ -187,7 +188,7 @@ set -e
 cat "$T/run.log" | sed 's/^/          /'
 expect_eq "start returns the entry point's exit status" "0" "$RC"
 expect_eq "entry runs as the app user" "1" "$(grep -c "^uid=$APP_UID " "$T/run.log")"
-expect_eq "entry gets only the shared users group, not extra memberships" "1" "$(grep -c "^groups=$USERS_GID$" "$T/run.log")"
+expect_eq "entry gets only its dedicated group, not extra memberships" "1" "$(grep -c "^groups=$NOTES_GID$" "$T/run.log")"
 expect_eq "entry receives its arguments" "2" "$(grep -c '^arg=' "$T/run.log")"
 expect_eq "runtime directory has appuid:root 0570 permissions" "1" "$(grep -c '^runtime_dir=appuid:root 570$' "$T/run.log")"
 expect_eq "runtime entry has appuid:root 0570 permissions" "1" "$(grep -c '^runtime_file=appuid:root 570$' "$T/run.log")"
@@ -473,8 +474,12 @@ expect_eq "refused system installs leave no system archive" "no" \
 
 expect_ok "install a system app with --system" sudo -n "$URPKG" --root "$ROOT" install --system "$T/sysd-1.0.0.zip"
 expect_fail "reinstalling a system app is refused" sudo -n "$URPKG" --root "$ROOT" install --system "$T/sysd-1.0.0.zip"
-expect_eq "system install creates no user account" "0" "$(sudo -n grep -c '^sysd:' "$ROOT/etc/passwd" || true)"
-expect_eq "system install creates no app data home" "no" "$(stat_path "$ROOT/data/app/sysd")"
+expect_eq "system install creates a dedicated user account" "1" "$(sudo -n grep -c '^sysd:' "$ROOT/etc/passwd")"
+SYSD_UID=$(awk -F: '$1=="sysd"{print $3}' "$ROOT/etc/passwd")
+SYSD_GID=$(awk -F: '$1=="sysd"{print $3}' "$ROOT/etc/group")
+expect_eq "system app primary group matches its user group" "$SYSD_GID" "$(awk -F: '$1=="sysd"{print $4}' "$ROOT/etc/passwd")"
+expect_eq "system install creates a private app data home" "yes" "$(stat_path "$ROOT/data/app/sysd/data")"
+expect_eq "system app data home is private" "$SYSD_UID:0 700" "$(stat_of "$ROOT/data/app/sysd/data")"
 expect_eq "system archive is root:root 0600" "0:0 600" "$(stat_of "$ROOT/data/app_progs/sysd.system.zip")"
 
 rm -rf "$T/sysd11" && cp -r "$T/sysd" "$T/sysd11" && sed -i 's#<version>[^<]*</version>#<version>1.1.0</version>#' "$T/sysd11/manifest.xml"
@@ -501,8 +506,8 @@ RC=$?
 set -e
 cat "$T/sys-run.log" | sed 's/^/          /'
 expect_eq "system app start returns its exit status" "0" "$RC"
-expect_eq "system app runs as root" "1" "$(grep -c '^uid=0 euid=0$' "$T/sys-run.log")"
-expect_eq "system app is not confined by no_new_privs" "1" "$(grep -c '^no_new_privs=0$' "$T/sys-run.log")"
+expect_eq "system app runs under its dedicated user" "1" "$(grep -c "^uid=$SYSD_UID euid=$SYSD_UID$" "$T/sys-run.log")"
+expect_eq "system app is confined by no_new_privs" "1" "$(grep -c '^no_new_privs=1$' "$T/sys-run.log")"
 expect_eq "system app carries the stop/update marker" "1" "$(grep -c '^env_marker=sysd$' "$T/sys-run.log")"
 
 start_hold sysd "$T/hold-sys.log" --hold 120; HS=$!

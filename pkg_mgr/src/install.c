@@ -42,7 +42,7 @@
 #include "urados_pkg.h"
 
 #define DATA_ROOT_MODE 0711  /* root:root; traverse-only, no directory listing */
-#define APP_DIR_MODE   0710  /* root:users; app users can traverse, not list */
+#define APP_DIR_MODE   0710  /* root:<app>; app user can traverse, not list */
 #define APPS_ROOT_MODE 0711  /* /data/app: traverse only */
 #define APP_DATA_MODE  0700  /* app UID:root; no group or other access */
 #define RUN_ROOT_MODE  0711  /* root:root; runtime parent, traverse only */
@@ -345,7 +345,7 @@ static int run_busybox_acct(const char *applet,
     return pkg_run(argv);
 }
 
-/* App names identify users; the shared users group is not per-app. */
+/* App names identify both the user and its dedicated primary group. */
 static int account_exists(const pkg_opts *o, const char *name)
 {
     uid_t u;
@@ -354,13 +354,44 @@ static int account_exists(const pkg_opts *o, const char *name)
     return pkg_lookup_passwd(o->root, name, &u, &g) == 0;
 }
 
-/* Creates exactly one app account with the shared global primary group. */
+/* Create the app's dedicated primary group when it does not already exist. */
+static int ensure_app_group(const pkg_opts *o, const char *name)
+{
+    gid_t gid;
+
+    if (pkg_lookup_group(o->root, name, &gid) == 0)
+        return 0;
+    if (o->root[0] != '\0') {
+        const char *a[] = { name };
+
+        if (run_stage_acct(o, "groupadd", a, sizeof(a) / sizeof(a[0])) != 0) {
+            msg_err("staged groupadd %s failed", name);
+            return -1;
+        }
+    } else {
+        const char *a[] = { name };
+
+        if (run_busybox_acct("addgroup", a, 1) != 0) {
+            msg_err("BusyBox addgroup %s failed", name);
+            return -1;
+        }
+    }
+    if (pkg_lookup_group(o->root, name, &gid) != 0) {
+        msg_err("group '%s' was not created", name);
+        return -1;
+    }
+    return 0;
+}
+
+/* Creates exactly one app account with its dedicated primary group. */
 static int create_account(const pkg_opts *o, const char *name, const char *home)
 {
+    if (ensure_app_group(o, name) != 0)
+        return -1;
     if (o->root[0] != '\0') {
         /* Staged test roots use host shadow-utils from PATH; BusyBox has no prefix mode. */
         const char *u[] = { "-M", "-N", "-d", home, "-s", "/urados/sbin/nologin",
-                            "-g", PKG_APP_GROUP, name };
+                            "-g", name, name };
 
         if (run_stage_acct(o, "useradd", u,
                            sizeof(u) / sizeof(u[0])) != 0) {
@@ -373,7 +404,7 @@ static int create_account(const pkg_opts *o, const char *name, const char *home)
     /* BusyBox uses -G for the primary group and -h/-s for passwd fields. */
     {
         const char *u[] = { "-D", "-H", "-h", home, "-s", "/urados/sbin/nologin",
-                            "-G", PKG_APP_GROUP, name };
+                            "-G", name, name };
 
         if (run_busybox_acct("adduser", u, sizeof(u) / sizeof(u[0])) != 0) {
             msg_err("BusyBox adduser %s failed", name);
@@ -508,7 +539,7 @@ int pkg_cmd_install(const char *source, int system, const pkg_opts *o)
     int staged = 0, trusted_copy_made = 0, acct_made = 0, app_made = 0;
     int tfd, rc = 1;
     uid_t uid = 0, pgid = 0;
-    gid_t usersgid = 0;
+    gid_t appgid = 0;
 
     memset(&v, 0, sizeof(v));
     archive_name[0] = '\0';
@@ -592,11 +623,6 @@ int pkg_cmd_install(const char *source, int system, const pkg_opts *o)
         msg_err("a user named '%s' already exists", name);
         goto out;
     }
-    if (!system && pkg_lookup_group(o->root, PKG_APP_GROUP, &usersgid) != 0) {
-        msg_err("group '%s' does not exist", PKG_APP_GROUP);
-        goto out;
-    }
-
     /* 1. Root-owned trusted copy: /data/app_progs/<name>.zip. */
     if (linkat(stage_fd, stage_name, progs_fd, archive_name, 0) != 0) {
         msg_err("cannot reserve trusted package path: %s", strerror(errno));
@@ -614,28 +640,20 @@ int pkg_cmd_install(const char *source, int system, const pkg_opts *o)
         goto out;
     }
 
-    /* A system app has no account and no data home. It runs as root from its
-     * verified runtime tree, so the trusted copy is the whole installation. */
-    if (system) {
-        printf("installed system app %s %s: runs as root, with no account or data home\n",
-               name, v.manifest.version);
-        rc = 0;
-        goto out;
-    }
-
-    /* 2. Account: the home is writable data, not the protected app parent. */
+    /* 2. Every app, including system apps, gets a dedicated non-root account. */
     snprintf(home, sizeof(home), "%s/%s/%s", PKG_APPDATA_DIR, name,
              PKG_APP_DATA_SUBDIR);
     if (create_account(o, name, home) != 0)
         goto out;
     acct_made = 1;
-    if (pkg_lookup_passwd(o->root, name, &uid, &pgid) != 0 || pgid != usersgid) {
-        msg_err("new user '%s' does not have primary group '%s'", name, PKG_APP_GROUP);
+    if (pkg_lookup_passwd(o->root, name, &uid, &pgid) != 0 ||
+        pkg_lookup_group(o->root, name, &appgid) != 0 || pgid != appgid) {
+        msg_err("new user '%s' does not have its dedicated primary group", name);
         goto out;
     }
     /* 3. Protect the app parent; the app owns only its private data home. */
     app_made = 1;
-    app_fd = pkg_open_subdir(appdata_fd, name, APP_DIR_MODE, 0, usersgid);
+    app_fd = pkg_open_subdir(appdata_fd, name, APP_DIR_MODE, 0, appgid);
     if (app_fd < 0) {
         msg_err("cannot create %s: %s", home, strerror(errno));
         goto out;
@@ -647,8 +665,9 @@ int pkg_cmd_install(const char *source, int system, const pkg_opts *o)
         goto out;
     }
 
-    printf("installed %s %s: app user '%s' (uid %u), data in %s\n",
-           v.manifest.name, v.manifest.version, name, (unsigned)uid, home);
+    printf("installed %s app %s %s: user/group '%s' (uid %u/gid %u), data in %s\n",
+           system ? "system" : "user", v.manifest.name, v.manifest.version,
+           name, (unsigned)uid, (unsigned)appgid, home);
     rc = 0;
 
 out:
@@ -686,12 +705,13 @@ out:
  * no_new_privs is a plain kernel flag; no MAC policy is involved.
  */
 static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
-                     const char *entry, int argc, char **argv)
+                     const char *entry, int system, int argc, char **argv)
 {
     char home[PKG_PATH_MAX], path[PKG_PATH_MAX];
     char userenv[PKG_NAME_MAX + 8], homeenv[PKG_PATH_MAX + 8];
+    char systemen[PKG_NAME_MAX + 32];
     char *app_argv[PKG_ARGS_MAX + 2];
-    char *envp[] = { "PATH=" PKG_USER_UTILS, userenv, homeenv, "LANG=C", NULL };
+    char *envp[6];
     gid_t groups[1];
     int n = 0, i, status = 0;
     pid_t pid;
@@ -700,7 +720,7 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
         msg_err("too many arguments (max %d)", PKG_ARGS_MAX);
         return -1;
     }
-    /* The app process gets exactly its shared users group, nothing else from
+    /* The app process gets exactly its dedicated primary group, nothing else from
      * host account configuration. */
     groups[0] = gid;
     snprintf(home, sizeof(home), "%s/%s/%s", PKG_APPDATA_DIR, name, PKG_APP_DATA_SUBDIR);
@@ -708,6 +728,13 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
              entry + strlen(PKG_ENTRY_PREFIX));
     snprintf(userenv, sizeof(userenv), "USER=%s", name);
     snprintf(homeenv, sizeof(homeenv), "HOME=%s", home);
+    snprintf(systemen, sizeof(systemen), "%s=%s", PKG_SYSTEM_ENV, name);
+    envp[0] = (char *)(system ? "PATH=" PKG_SYSTEM_PATH : "PATH=" PKG_USER_UTILS);
+    envp[1] = userenv;
+    envp[2] = homeenv;
+    envp[3] = "LANG=C";
+    envp[4] = system ? systemen : NULL;
+    envp[5] = NULL;
     app_argv[n++] = path;
     for (i = 0; i < argc; i++)
         app_argv[n++] = argv[i];
@@ -752,77 +779,9 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
 }
 
 /*
- * Runs a system app as root. A system app has no account, no data home and no
- * sandbox: the process keeps root and is trusted exactly as far as the system CA
- * root that signed it, which only the device administrator controls. It starts
- * with a clean environment: PATH=PKG_SYSTEM_PATH and the marker
- * PKG_SYSTEM_ENV=<name>, which stop, update and uninstall use to find its
- * processes. No setuid, setgid or no_new_privs step is applied.
- */
-static int run_system_entry(const pkg_opts *o, const char *name, const char *entry,
-                            int argc, char **argv)
-{
-    /* rundir is bounded by the directory name and an app name; the entry suffix is
-     * bounded by PKG_ENTRY_MAX, so path always fits. */
-    char rundir[sizeof(PKG_RUN_DIR) + PKG_NAME_MAX + 2];
-    char path[sizeof(rundir) + PKG_ENTRY_MAX + 2];
-    char marker[PKG_NAME_MAX + 32];
-    char *app_argv[PKG_ARGS_MAX + 2];
-    char *envp[4];
-    int n = 0, i, status = 0;
-    pid_t pid;
-
-    if (argc > PKG_ARGS_MAX) {
-        msg_err("too many arguments (max %d)", PKG_ARGS_MAX);
-        return -1;
-    }
-    snprintf(rundir, sizeof(rundir), "%s/%s", PKG_RUN_DIR, name);
-    snprintf(path, sizeof(path), "%s/%.*s", rundir, PKG_ENTRY_MAX,
-             entry + strlen(PKG_ENTRY_PREFIX));
-    snprintf(marker, sizeof(marker), "%s=%s", PKG_SYSTEM_ENV, name);
-    envp[0] = "PATH=" PKG_SYSTEM_PATH;
-    envp[1] = marker;
-    envp[2] = "LANG=C";
-    envp[3] = NULL;
-    app_argv[n++] = path;
-    for (i = 0; i < argc; i++)
-        app_argv[n++] = argv[i];
-    app_argv[n] = NULL;
-
-    pid = fork();
-    if (pid < 0) {
-        msg_err("fork failed: %s", strerror(errno));
-        return -1;
-    }
-    if (pid == 0) {
-        /* Staging only: enter the test root. The device root is already "/". */
-        if ((o->root[0] != '\0' && chroot(o->root) != 0) || chdir(rundir) != 0)
-            _exit(125);
-        umask(0022);
-        execve(path, app_argv, envp);
-        _exit(127);
-    }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            msg_err("waitpid failed: %s", strerror(errno));
-            return -1;
-        }
-    }
-    if (WIFEXITED(status)) {
-        int code = WEXITSTATUS(status);
-
-        if (code == 125)
-            msg_err("could not start system app '%s' from %s", name, rundir);
-        else if (code == 127)
-            msg_err("cannot execute %s", entry);
-        return code;
-    }
-    return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-}
-
-/*
  * Starts an installed system app: verifies <name>.system.zip against the system
- * CA roots, extracts it into a fresh /run/app/<name> tree, then runs it as root.
+ * CA roots, extracts it into a fresh /run/app/<name> tree, then runs it under
+ * its dedicated non-root account with the broader system PATH.
  * Like user apps, the per-app lock is held while the app runs, so stop, update
  * and uninstall wait for it.
  */
@@ -833,16 +792,18 @@ static int start_system_app(const pkg_opts *o, const char *name, int argc, char 
     char zip_fd_path[64], code_tmp_name[64] = "";
     pkg_verified v;
     struct stat st;
-    uid_t lu = 0;
-    gid_t lg = 0;
+    uid_t uid = 0;
+    gid_t appgid = 0;
     int data_fd = -1, progs_fd = -1, locks_fd = -1, lock_fd = -1, runtime_fd = -1;
+    int appdata_fd = -1, app_fd = -1, app_data_fd = -1;
     int code_fd = -1, zip_fd = -1, code_tmp_created = 0;
     int rc = 1;
 
     memset(&v, 0, sizeof(v));
     archive_name_for(archive_name, sizeof(archive_name), name, 1);
-    if (pkg_lookup_passwd(o->root, name, &lu, &lg) == 0) {
-        msg_err("'%s' has a user account; a name cannot be both a user app and a system app", name);
+    if (pkg_lookup_passwd(o->root, name, &uid, &appgid) != 0 ||
+        pkg_lookup_group(o->root, name, &appgid) != 0) {
+        msg_err("system app '%s' has no dedicated account", name);
         return 1;
     }
     data_fd = open_data_root(o, 0);
@@ -886,19 +847,46 @@ static int start_system_app(const pkg_opts *o, const char *name, int argc, char 
         msg_err("the trusted copy is for '%s', not '%s'", v.manifest.name, name);
         goto out;
     }
+    appdata_fd = open_dir_at(data_fd, "app");
+    if (appdata_fd < 0) {
+        msg_err("cannot open %s%s", o->root, PKG_APPDATA_DIR);
+        goto out;
+    }
+    app_fd = open_owned_at(appdata_fd, name, 0);
+    if (app_fd < 0 || fstat(app_fd, &st) != 0 || st.st_gid != appgid ||
+        (st.st_mode & 07777) != APP_DIR_MODE) {
+        msg_err("%s/%s has unsafe ownership or permissions", PKG_APPDATA_DIR, name);
+        goto out;
+    }
+    app_data_fd = open_owned_at(app_fd, PKG_APP_DATA_SUBDIR, uid);
+    if (app_data_fd < 0 || fstat(app_data_fd, &st) != 0 || st.st_gid != 0 ||
+        (st.st_mode & 07777) != APP_DATA_MODE) {
+        msg_err("%s/%s/%s has unsafe ownership or permissions",
+                PKG_APPDATA_DIR, name, PKG_APP_DATA_SUBDIR);
+        goto out;
+    }
     runtime_fd = open_runtime_root(o);
     if (runtime_fd < 0) {
         msg_err("cannot open init-managed %s (expected root:root mode 0711): %s",
                 PKG_RUN_DIR, strerror(errno));
         goto out;
     }
-    code_fd = create_runtime_staging_dir(runtime_fd, 0, 0, code_tmp_name, sizeof(code_tmp_name));
+    {
+        gid_t primary;
+
+        if (pkg_lookup_passwd(o->root, name, &uid, &primary) != 0 ||
+            pkg_lookup_group(o->root, name, &appgid) != 0 || primary != appgid) {
+            msg_err("system app '%s' has an invalid primary group", name);
+            goto out;
+        }
+    }
+    code_fd = create_runtime_staging_dir(runtime_fd, uid, 0, code_tmp_name, sizeof(code_tmp_name));
     if (code_fd < 0) {
         msg_err("cannot create runtime staging directory: %s", strerror(errno));
         goto out;
     }
     code_tmp_created = 1;
-    if (pkg_extract(zip_fd_path, code_fd, 0, 0, &v, err, sizeof(err)) != 0) {
+    if (pkg_extract(zip_fd_path, code_fd, uid, 0, &v, err, sizeof(err)) != 0) {
         msg_err("cannot extract the verified package to %s: %s", PKG_RUN_DIR, err);
         goto out;
     }
@@ -910,7 +898,7 @@ static int start_system_app(const pkg_opts *o, const char *name, int argc, char 
     }
     code_tmp_created = 0;
 
-    rc = run_system_entry(o, name, v.manifest.entry, argc, argv);
+    rc = run_entry(o, name, uid, appgid, v.manifest.entry, 1, argc, argv);
     if (rc < 0)
         rc = 1;
 
@@ -921,6 +909,9 @@ out:
     if (zip_fd >= 0) close(zip_fd);
     if (lock_fd >= 0) close(lock_fd);
     if (runtime_fd >= 0) close(runtime_fd);
+    if (app_data_fd >= 0) close(app_data_fd);
+    if (app_fd >= 0) close(app_fd);
+    if (appdata_fd >= 0) close(appdata_fd);
     if (locks_fd >= 0) close(locks_fd);
     if (progs_fd >= 0) close(progs_fd);
     if (data_fd >= 0) close(data_fd);
@@ -940,7 +931,7 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
     int code_fd = -1, zip_fd = -1, code_tmp_created = 0;
     int rc = 1;
     uid_t uid = 0, pgid = 0;
-    gid_t usersgid = 0;
+    gid_t appgid = 0;
 
     memset(&v, 0, sizeof(v));
     if (require_root() != 0)
@@ -964,8 +955,8 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
         msg_err("no app user '%s': install the package first", name);
         return 1;
     }
-    if (pkg_lookup_group(o->root, PKG_APP_GROUP, &usersgid) != 0 || pgid != usersgid) {
-        msg_err("app user '%s' is not in group '%s'", name, PKG_APP_GROUP);
+    if (pkg_lookup_group(o->root, name, &appgid) != 0 || pgid != appgid) {
+        msg_err("app user '%s' does not have its dedicated primary group", name);
         return 1;
     }
     snprintf(archive_name, sizeof(archive_name), "%s%s", name, PKG_ARCHIVE_SUFFIX);
@@ -1025,7 +1016,7 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
         msg_err("%s/%s is missing or not root-owned", PKG_APPDATA_DIR, name);
         goto out;
     }
-    if (fstat(app_fd, &st) != 0 || st.st_gid != usersgid ||
+    if (fstat(app_fd, &st) != 0 || st.st_gid != appgid ||
         (st.st_mode & 07777) != APP_DIR_MODE) {
         msg_err("%s/%s has unsafe ownership or permissions", PKG_APPDATA_DIR, name);
         goto out;
@@ -1066,7 +1057,7 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
     code_tmp_created = 0;
 
     /* 4. Run the manifest entry only after signature and payload verification. */
-    rc = run_entry(o, name, uid, usersgid, v.manifest.entry, argc, argv);
+    rc = run_entry(o, name, uid, appgid, v.manifest.entry, 0, argc, argv);
     if (rc < 0)
         rc = 1;
 
@@ -1163,9 +1154,8 @@ static int proc_is_app_process(pid_t pid, uid_t uid, const struct stat *rootst)
 
 /*
  * True when pid lives in the target root and carries the PKG_SYSTEM_ENV=<name>
- * marker in its environment. A system app runs as root, so it has no UID to match.
- * Reading /proc/<pid>/environ needs root, which urpkg always has here. A zombie
- * has an empty environment, so it never matches.
+ * marker in its environment. Reading /proc/<pid>/environ needs root, which urpkg
+ * always has here. A zombie has an empty environment, so it never matches.
  */
 static int proc_is_system_app(pid_t pid, const char *name, const struct stat *rootst)
 {
@@ -1176,8 +1166,8 @@ static int proc_is_system_app(pid_t pid, const char *name, const struct stat *ro
     int found = 0;
     FILE *f;
 
-    /* Only root-owned processes can be system apps. A user app runs under its own
-     * UID, so it cannot pass as a system app by copying the marker. */
+    /* Legacy root system apps are identified by the marker. New system apps are
+     * handled by their dedicated UID in the normal app path. */
     snprintf(path, sizeof(path), "/proc/%ld", (long)pid);
     if (stat(path, &st) != 0 || st.st_uid != 0)
         return 0;
@@ -1472,7 +1462,7 @@ int pkg_cmd_stop(const char *name, const pkg_stop_opts *so, const pkg_opts *o)
     if (r < 0)
         return 1;
     if (r == 0) {
-        /* No account: a system app has a trusted archive but no user. */
+        /* Keep compatibility with an old root system archive during removal. */
         r = system_app_installed(o, name);
         if (r < 0) {
             msg_err("cannot read the package store: %s", strerror(errno));
@@ -1564,12 +1554,10 @@ int pkg_cmd_update(const char *source, const pkg_stop_opts *so, int system, cons
         goto out;
     }
     pkg_verified_free(&ov);
-    if (!system) {
-        r = find_app_uid(o, name, &uid);
-        if (r != 1) {
-            msg_err("no app user '%s': the app is not installed", name);
-            goto out;
-        }
+    r = find_app_uid(o, name, &uid);
+    if (r != 1 && !system) {
+        msg_err("no app user '%s': the app is not installed", name);
+        goto out;
     }
     if (fstatat(locks_fd, lock_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         msg_err("app '%s' has no lock file; reinstall it", name);
@@ -1671,8 +1659,8 @@ int pkg_cmd_uninstall(const char *name, const pkg_stop_opts *so, const pkg_opts 
         goto out;
     }
 
-    /* A system app has no account, so its archive is what marks it as installed. */
-    system = has_sys;
+    /* New system apps have accounts too; only a legacy archive lacks one. */
+    system = has_sys && !has_acct;
 
     /* Stop the app first. It is only removed once no process of it remains. */
     if (stop_app(o, so, name, uid, system, locks_fd, &lock_fd, &running) != 0)

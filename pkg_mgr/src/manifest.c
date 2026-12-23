@@ -11,8 +11,8 @@
  *     <label>Notes</label>                       optional
  *     <description>...</description>             optional
  *     <author>...</author>                       optional
- *     <system>true</system>                      optional; 'true' makes a system app
- *                                                 that runs as root (see docs/PACKAGE-MANAGER.md)
+ *     <system>true</system>                      optional; 'true' selects the system
+ *                                                 trust/PATH class (see docs/PACKAGE-MANAGER.md)
  *   </package>
  *
  * Each child may appear at most once. Unknown elements, attributes, DOCTYPE
