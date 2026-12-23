@@ -60,12 +60,15 @@ File types:
 User apps (`urados_app_t`) — the sandbox:
 
 - Execute **only** from their extracted code dir (`urados_code_t` /
-  `urados_app_exec_t`) and from `/urados/bin/user` (`urados_user_bin_t`).
-  Executing from the data dir, the package store, or system `bin_t` is
-  a `neverallow`, not just an omitted allow.
+  `urados_app_exec_t`). Executing from the data dir, shared utility
+  directories, the package store, or any other non-payload type is a
+  `neverallow`, not just an omitted allow. Shared libraries retain the
+  `execute` permission required for executable mappings, but are not
+  executable as programs (`execute_no_trans` / `entrypoint` are denied).
 - Read/execute their code; **never write** it (neverallow on
   write/create/append/unlink/rename/setattr/relabel).
-- Read/write/create **only** in their data dir (`urados_data_t`).
+- Read/write/create in `urados_data_t`; the distinct UID and default
+  `0700` modes limit that to the app's own data during normal operation.
 - Traverse `/run/app` and `/data/app` parents; never list or modify them.
 - No access to the package store, locks, or either key dir (neverallow).
 - Read-only access to system libraries/config (`lib_t`, `etc_t`) and
@@ -74,17 +77,20 @@ User apps (`urados_app_t`) — the sandbox:
 
 System apps (`urados_system_app_t`) — trusted root components:
 
-- Run as root in their own domain: may execute from their code dir,
-  their data dir, and the normal system `PATH` dirs, and may
-  read/modify files almost anywhere (`etc_t`, `usr_t`, `var_t`,
-  `root_t`, package store, key dirs, …).
-- **One hard restriction:** they may never write, rename, unlink,
-  setattr, or relabel their extracted code dir (`urados_code_t` /
-  `urados_system_exec_t`), nor replace their entry in `/run/app`.
-  The payload `urpkg` verified at `start` stays intact.
-- Note: current `urpkg` creates no `/data/app/<name>/data` home for
-  system apps. The `urados_data_t` grants above are ready for one if
-  that changes; today they are simply unused by system apps.
+- Run as root in their own domain and may execute extracted code; system
+  PATH directories are not executable by app domains. They may modify
+  non-app filesystem objects, but cannot access app data, package archives
+  or locks, extracted code, or the protected `/data/app` and `/run/app`
+  parents.
+- **Code is immutable to system apps:** write/create/append/unlink/rename/
+  setattr/relabel of extracted code and its entrypoint are `neverallow`s.
+  Because all package payloads currently share `urados_code_t`, this
+  deliberately protects every app's code, not only the current system
+  app's code.
+- Current `urpkg` creates no system-app data home. The shared
+  `urados_data_t` label is deliberately denied to system apps because it
+  also labels user-app data. Per-app data labels are required before a
+  system app can use its own data while remaining isolated from others.
 
 Manager domains:
 
@@ -98,17 +104,20 @@ Manager domains:
   against `urados_keys_t`, a system package only against
   `urados_system_keys_t`.
 
-The `neverallow` block at the end of `urados.te` is deliberate: it
-makes the invariants above fail policy *compilation* if a future edit
-tries to punch through them, instead of silently shipping a hole.
+The `neverallow` block at the end of `urados.te` is deliberate: it makes
+the code immutability, no-execution-from-data-for-user-apps, and
+no-execution-from-shared-binaries invariants fail policy *compilation* if
+a future edit tries to punch through them, instead of silently shipping
+a hole.
 
 ## Standalone module — assumed base types
 
 Urados has no base policy yet, so this module is written as a
 standalone loadable module (`checkmodule`/`semodule_package`, no
-refpolicy build tree). Every external type it references is declared
-in the `require` block of `urados.te` and must be provided by the
-minimal base policy Urados eventually ships:
+refpolicy build tree). Every external type and the standard `file_type`
+attribute it references are declared in the `require` block of
+`urados.te` and must be provided by the minimal base policy Urados
+eventually ships:
 
 `kernel_t`, `root_t`, `etc_t`, `usr_t`, `lib_t`, `bin_t`, `var_t`,
 `user_home_t`, `tmpfs_t`, `proc_t`, `sysfs_t`, `device_t`,
@@ -158,22 +167,41 @@ In rough order:
 
 ## Known limits
 
-- **Cross-app separation is still Unix, not SELinux.** All user apps
-  share the single `urados_app_t` domain and the shared
-  `urados_data_t` / `urados_code_t` types, so SELinux alone does not
-  stop app A from touching app B's data — the distinct Unix UID plus
-  `0700`/`0570` modes still do that. Closing this needs per-app types
-  (e.g. generated `<app>_data_t` via `urpkg install`) or MCS categories
-  assigned per app (`s0:c123,c456`). That generation step is future
-  work; the skeleton is structured so generated types can slot in.
-- **Interpreted scripts.** A trusted interpreter (shell, Python) in
-  `urados_user_bin_t` can still read and run a script from the data
-  dir. The neverallow blocks direct `exec` of `urados_data_t` files,
-  not interpretation. The code dir being read-only to the app is the
-  real protection for payload integrity.
-- **System apps are trusted root code.** The only thing policy denies
-  them is writing their own code dir. Anyone holding a system CA key
-  can publish code that runs as root — keep that key offline, as
+- **The current single-domain/single-type policy does not yet enforce the
+  full per-app rule for root system apps.** A system app can execute any
+  payload file labelled `urados_code_t` that it can reach; root DAC
+  privileges do not make that shared label app-specific. The policy now
+  fails closed on shared `urados_data_t`, so system apps cannot access app
+  data until per-app labels are implemented; package archives and locks
+  remain inaccessible to every app domain. All extracted code is
+  conservatively write-protected.
+- **Per-app boundaries are not fully enforceable with the shared labels.**
+  All user apps share `urados_app_t`, `urados_data_t`, and
+  `urados_code_t`. Distinct Unix UIDs and default `0700`/`0570` modes
+  isolate app data during normal operation, but an app can change its own
+  mode bits. Since SELinux labels are shared, a malicious app could expose
+  its data to another user-app domain by making it more permissive.
+  System apps are denied the shared data type rather than granted access
+  that would expose every app's data. Hard cross-app isolation for all
+  apps, and own-data access for system apps, require per-app data types or
+  equivalent MCS categories.
+- **Exact per-app enforcement requires per-app labels and transitions.**
+  Before claiming that a system app can execute only its own data, or
+  that it may write other apps' code while never writing its own, generate
+  unique per-app process/code/data/entrypoint types (or equivalent
+  per-app MCS categories), label them during install/start, and transition
+  into the matching process domain. This module intentionally remains a
+  base policy and does not add package-manager integration or pretend its
+  generic types provide that distinction. Until that exists, system apps
+  cannot write any extracted package code, a conservative stronger rule.
+- **Interpreted scripts.** An interpreter packaged in an app's code dir
+  can interpret any script the process can read. User apps cannot
+  directly execute files from the data dir; the code dir being
+  read-only to the app is the protection for payload integrity.
+- **System apps are trusted root code.** Policy denies them access to app
+  data and package archives under the current shared labeling, and denies
+  writes to extracted code. Anyone holding a system CA key can publish
+  code that runs as root — keep that key offline, as
   `docs/PACKAGE-MANAGER.md` already warns.
 - **No MLS/MCS, no network policy for apps, no capability tightening**
   beyond what the domains need to function. `urpkg_t` and

@@ -20,9 +20,9 @@ module urados 1.0;
 #                           "users"). Generic domain: see "Known limits".
 #   urados_system_app_t     System apps (signed under the separate system
 #                           trust root, installed with --system). Runs as
-#                           root UID in its own domain: may modify almost
-#                           anything, may execute from its data dir, but
-#                           may NEVER write its extracted code dir.
+#                           root UID in its own domain: may modify
+#                           non-app system files, but not app data,
+#                           package archives/locks, or extracted code.
 #
 # File types:
 #   urados_code_t           /run/app/<app>/**  extracted, verified payload.
@@ -44,6 +44,7 @@ module urados 1.0;
 #   urados_system_bin_t     /urados/bin/system/**  system-app PATH dir.
 
 require {
+    attribute file_type;
     type kernel_t;
     type root_t;
     type etc_t;
@@ -95,29 +96,29 @@ require {
 # --- Types defined by this module -------------------------------------------
 
 type uinit_t;
-type uinit_exec_t;
+type uinit_exec_t, file_type;
 
 type urpkg_t;
-type urpkg_exec_t;
+type urpkg_exec_t, file_type;
 
 type urdev_t;
-type urdev_exec_t;
+type urdev_exec_t, file_type;
 
 type urados_app_t;
 type urados_system_app_t;
 
-type urados_code_t;
-type urados_app_exec_t;
-type urados_system_exec_t;
-type urados_data_t;
-type urados_pkg_t;
-type urados_pkg_lock_t;
-type urados_keys_t;
-type urados_system_keys_t;
-type urados_run_t;
-type urados_appdir_t;
-type urados_user_bin_t;
-type urados_system_bin_t;
+type urados_code_t, file_type;
+type urados_app_exec_t, file_type;
+type urados_system_exec_t, file_type;
+type urados_data_t, file_type;
+type urados_pkg_t, file_type;
+type urados_pkg_lock_t, file_type;
+type urados_keys_t, file_type;
+type urados_system_keys_t, file_type;
+type urados_run_t, file_type;
+type urados_appdir_t, file_type;
+type urados_user_bin_t, file_type;
+type urados_system_bin_t, file_type;
 
 # --- uinit_t: PID 1 ----------------------------------------------------------
 # Mounts /run (tmpfs), creates /run/app, launches urpkg and units.
@@ -248,18 +249,19 @@ allow urpkg_t tty_device_t:chr_file { read write open getattr };
 
 # --- urados_app_t: user apps -------------------------------------------------
 # Rules being enforced:
-#   * execute ONLY from the extracted code dir (/run/app/<app>) and the
-#     shared user-bin dir urpkg puts on PATH (/urados/bin/user);
-#   * read/execute its code, read/write/create ONLY in its data dir;
+#   * execute ONLY from the extracted code dir (/run/app/<app>);
+#   * read/execute code; data-type access is narrowed to its own data by
+#     the current UID/mode setup, not by this shared SELinux type;
 #   * traverse (never list/modify) /run/app and /data/app parents;
 #   * no access to the package store, key dirs, or other system files
 #     beyond read-only libraries and devices needed to run at all.
-# Cross-app separation note: all user apps share this one domain and the
-# shared urados_data_t/urados_code_t types, so SELinux alone does not
-# separate app A from app B today -- the distinct Unix UID + 0700/0570
-# modes still do. Per-app types or MCS categories are the follow-up;
-# see README "Known limits". The neverallows below still pin down the
-# code-dir immutability and no-exec-from-data guarantees for every app.
+# Cross-app separation note: all user apps share this domain and the
+# urados_data_t/urados_code_t types, so SELinux alone does not distinguish
+# app A from app B. Distinct UIDs/default modes provide normal-operation
+# isolation, but an app can change its own modes; hard isolation requires
+# per-app types or MCS categories. See README "Known limits". The
+# neverallows below still pin down code immutability and no direct exec
+# from data for every app.
 
 allow urados_app_t self:process { fork sigchld sigkill sigstop signull
                                   signal getrlimit setrlimit getattr };
@@ -276,9 +278,6 @@ allow urados_app_t urados_code_t:file { read execute execute_no_trans open
                                         getattr map ioctl lock };
 allow urados_app_t urados_code_t:lnk_file { read getattr };
 allow urados_app_t urados_app_exec_t:file { read execute execute_no_trans
-                                            open getattr map };
-allow urados_app_t urados_user_bin_t:dir { read search getattr open };
-allow urados_app_t urados_user_bin_t:file { read execute execute_no_trans
                                             open getattr map };
 
 # Own persistent data dir: the only writable file access granted.
@@ -300,8 +299,9 @@ allow urados_app_t urados_run_t:dir { search getattr };
 allow urados_app_t urados_appdir_t:dir { search getattr };
 
 # Read-only system libraries / config needed by the dynamic linker and
-# interpreters. Libraries get execute+map (loaded, not launched as
-# programs); bin_t executables are neverallow'd below.
+# interpreters. Libraries get execute+map for executable mappings, but
+# never execute_no_trans or entrypoint, so they cannot be launched as
+# programs. Apps do not execute shared PATH binaries.
 allow urados_app_t lib_t:dir { search getattr };
 allow urados_app_t lib_t:file { read execute open getattr map };
 allow urados_app_t usr_t:dir { search getattr };
@@ -324,18 +324,14 @@ allow urados_app_t sysfs_t:file { read open getattr };
 # --- urados_system_app_t: system apps (root, trusted) ------------------------
 # Signed under the separate system trust root and installed with
 # `urpkg install --system`. Runs as UID 0 with no no_new_privs, in its
-# own domain so policy can still carve out ONE restriction:
-#   * it may execute code from its code dir, its data dir, and the
-#     normal system PATH dirs (/urados/bin/system, /urados/bin/user,
-#     /usr/bin, ... -- it is a trusted root component);
-#   * it may read/modify files anywhere else on the system;
-#   * it may NEVER write, rename, unlink or relabel its extracted code
-#     dir (urados_code_t / urados_system_exec_t) -- the payload urpkg
-#     verified at start stays intact for the life of the process.
-# Note: current urpkg creates no /data/app/<name>/data home for system
-# apps. The data-dir execute/write grants below apply to urados_data_t
-# generally; if system data homes are added later, label them
-# urados_data_t (or a dedicated type) and tighten with per-app types.
+# own domain with these restrictions:
+#   * execute only from extracted code (system-app data access is
+#     fail-closed until per-app data types exist);
+#   * modify non-app system files, but never package archives/locks or
+#     any app's data;
+#   * never write, rename, unlink or relabel extracted code or its
+#     entrypoint. Shared code types currently make this stricter than
+#     necessary by protecting every app's code.
 
 allow urados_system_app_t self:process { fork sigchld sigkill sigstop
                                          signull signal getrlimit setrlimit
@@ -355,33 +351,53 @@ allow urados_system_app_t self:unix_dgram_socket { create connect read
 allow urados_system_app_t self:fifo_file { read write create append unlink
                                            getattr setattr open };
 
-# Execute: own code dir, own data dir, system bin dirs.
+# Execute: code and system-app data types. Code labels are currently
+# shared, so system apps can execute other reachable payloads; per-app
+# code labels are needed to close that gap. Do not grant the shared
+# urados_data_t here: it contains other apps' data, and system-app data
+# homes do not exist yet. Per-app data labels are required before granting
+# any system-app data access or execution.
 allow urados_system_app_t urados_code_t:dir { read search getattr open };
 allow urados_system_app_t urados_code_t:file { read execute execute_no_trans
                                                open getattr map ioctl lock };
 allow urados_system_app_t urados_code_t:lnk_file { read getattr };
 allow urados_system_app_t urados_system_exec_t:file { read execute
     execute_no_trans open getattr map };
-allow urados_system_app_t urados_data_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t urados_data_t:file { read write create append
-    unlink rename getattr setattr open execute execute_no_trans ioctl lock
-    map };
-allow urados_system_app_t urados_data_t:lnk_file { read create unlink
-                                                   rename getattr setattr };
-allow urados_system_app_t urados_data_t:fifo_file { read write create
-    append unlink getattr setattr open };
-allow urados_system_app_t urados_data_t:sock_file { read write create
-    append unlink getattr setattr open };
-allow urados_system_app_t { urados_system_bin_t urados_user_bin_t
-    bin_t }:dir { read search getattr open };
-allow urados_system_app_t { urados_system_bin_t urados_user_bin_t
-    bin_t }:file { read execute execute_no_trans open getattr map };
 allow urados_system_app_t lib_t:dir { search getattr };
 allow urados_system_app_t lib_t:file { read execute open getattr map };
 
-# Modify anywhere else (the "runs as root" part): every system type
-# EXCEPT the code-dir types carved out by the neverallows below.
+# Modify non-app filesystem objects (the "runs as root" part): every
+# filesystem type EXCEPT app data/parents, package archives/locks,
+# extracted code/entrypoints, and the runtime parent. Wildcard target sets
+# keep this from silently narrowing when the base policy adds new system
+# filesystem types; neverallows below pin the app-data/package boundaries.
+allow urados_system_app_t { file_type -urados_code_t -urados_app_exec_t
+                            -urados_system_exec_t -urados_run_t
+                            -urados_data_t -urados_pkg_t
+                            -urados_pkg_lock_t }:file { read write create append
+    unlink rename getattr setattr open ioctl lock map };
+allow urados_system_app_t { file_type -urados_code_t -urados_run_t
+                            -urados_data_t -urados_pkg_t
+                            -urados_pkg_lock_t -urados_appdir_t }:dir { read write
+    create add_name remove_name rename unlink getattr setattr search open };
+allow urados_system_app_t { file_type -urados_code_t -urados_system_exec_t
+                            -urados_run_t -urados_data_t -urados_pkg_t
+                            -urados_pkg_lock_t }:lnk_file { read create unlink
+    rename getattr setattr };
+allow urados_system_app_t { file_type -urados_code_t -urados_run_t
+                            -urados_data_t -urados_pkg_t
+                            -urados_pkg_lock_t }:fifo_file { read
+    write create append unlink getattr setattr open };
+allow urados_system_app_t { file_type -urados_code_t -urados_run_t
+                            -urados_data_t -urados_pkg_t
+                            -urados_pkg_lock_t }:sock_file { read
+    write create append unlink getattr setattr open };
+allow urados_system_app_t { file_type -urados_code_t -urados_run_t
+                            -urados_data_t -urados_pkg_t
+                            -urados_pkg_lock_t }:chr_file { read
+    write create append unlink getattr setattr open };
+
+# Explicit common-path grants below remain as an audit-friendly inventory.
 allow urados_system_app_t root_t:dir { read write create add_name
     remove_name rename unlink getattr setattr search open };
 allow urados_system_app_t root_t:file { read write create append unlink
@@ -398,14 +414,6 @@ allow urados_system_app_t var_t:dir { read write create add_name
     remove_name rename unlink getattr setattr search open };
 allow urados_system_app_t var_t:file { read write create append unlink
     rename getattr setattr open ioctl lock map };
-allow urados_system_app_t urados_pkg_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t urados_pkg_t:file { read write create append
-    unlink rename getattr setattr open };
-allow urados_system_app_t urados_pkg_lock_t:dir { read write create
-    add_name remove_name rename unlink getattr setattr search open };
-allow urados_system_app_t urados_pkg_lock_t:file { read write create
-    append unlink rename getattr setattr open };
 allow urados_system_app_t urados_keys_t:dir { read write create add_name
     remove_name rename unlink getattr setattr search open };
 allow urados_system_app_t urados_keys_t:file { read write create append
@@ -414,8 +422,7 @@ allow urados_system_app_t urados_system_keys_t:dir { read write create
     add_name remove_name rename unlink getattr setattr search open };
 allow urados_system_app_t urados_system_keys_t:file { read write create
     append unlink rename getattr setattr open };
-allow urados_system_app_t urados_appdir_t:dir { read write create add_name
-    remove_name rename unlink getattr setattr search open };
+allow urados_system_app_t urados_appdir_t:dir { search getattr };
 allow urados_system_app_t device_t:dir { search getattr };
 allow urados_system_app_t device_t:chr_file { read write open getattr };
 allow urados_system_app_t { null_device_t zero_device_t urandom_device_t
@@ -462,8 +469,9 @@ neverallow urados_app_t urados_code_t:dir { write create add_name
 neverallow urados_app_t urados_app_exec_t:file { write create append
                                                  unlink rename setattr
                                                  relabelto };
-# User apps can never execute from their data dir or the package store,
-# and can never launch system binaries directly.
+# User apps can never execute from their data dir, package store, shared
+# utility directories, or any other non-payload executable. lib_t retains
+# execute for executable mappings only (without execute_no_trans/entrypoint).
 neverallow urados_app_t urados_data_t:file { execute entrypoint
                                              execute_no_trans };
 neverallow urados_app_t urados_pkg_t:file { read write create append
@@ -472,7 +480,11 @@ neverallow urados_app_t urados_pkg_t:dir { search read write create
     add_name remove_name rename unlink open };
 neverallow urados_app_t urados_pkg_lock_t:file { read write create append
     unlink rename execute entrypoint execute_no_trans open getattr };
-neverallow urados_app_t bin_t:file { execute entrypoint execute_no_trans };
+neverallow urados_app_t urados_pkg_lock_t:dir { read write create add_name
+    remove_name rename unlink open search };
+neverallow urados_app_t { file_type -urados_code_t -urados_app_exec_t -lib_t }:file
+    { execute entrypoint execute_no_trans };
+neverallow urados_app_t lib_t:file { entrypoint execute_no_trans };
 # User apps never touch trust roots.
 neverallow urados_app_t urados_keys_t:file { read write create append
     unlink rename open getattr };
@@ -486,15 +498,43 @@ neverallow urados_app_t urados_run_t:dir { write create add_name
 neverallow urados_app_t urados_run_t:file { write create append unlink
     rename setattr };
 
-# System apps run as root and may modify almost anything -- except the
-# verified code dir they were started from, and except replacing their
-# own entry in /run/app.
+# System apps run as root and may modify almost anything -- except any
+# extracted code tree (shared urados_code_t labels) and /run/app itself.
+# Protecting only the current app's own code requires per-app code types.
 neverallow urados_system_app_t urados_code_t:file { write create append
     unlink rename setattr relabelto };
 neverallow urados_system_app_t urados_code_t:dir { write create add_name
     remove_name rename unlink setattr relabelto };
 neverallow urados_system_app_t urados_system_exec_t:file { write create
     append unlink rename setattr relabelto };
+neverallow urados_system_app_t urados_app_exec_t:file { write create append
+    unlink rename setattr relabelto };
+neverallow urados_system_app_t urados_pkg_t:file { read write create append
+    unlink rename execute entrypoint execute_no_trans open getattr setattr
+    relabelfrom relabelto };
+neverallow urados_system_app_t urados_pkg_t:dir { read write create add_name
+    remove_name rename unlink open search relabelfrom relabelto };
+neverallow urados_system_app_t urados_pkg_lock_t:file { read write create
+    append unlink rename open getattr setattr relabelfrom relabelto };
+neverallow urados_system_app_t urados_pkg_lock_t:dir { read write create
+    add_name remove_name rename unlink open search relabelfrom relabelto };
+neverallow urados_system_app_t urados_data_t:dir { read write create add_name
+    remove_name rename unlink getattr setattr search open relabelfrom relabelto };
+neverallow urados_system_app_t urados_data_t:file { read write create append
+    unlink rename execute entrypoint execute_no_trans open getattr setattr
+    relabelfrom relabelto };
+neverallow urados_system_app_t urados_data_t:lnk_file { read create
+    unlink rename getattr setattr };
+neverallow urados_system_app_t urados_data_t:fifo_file { read write create
+    append unlink getattr setattr open };
+neverallow urados_system_app_t urados_data_t:sock_file { read write create
+    append unlink getattr setattr open };
+neverallow urados_system_app_t urados_appdir_t:dir { write create add_name
+    remove_name rename unlink setattr relabelfrom relabelto };
+neverallow urados_system_app_t { file_type -urados_code_t -urados_system_exec_t
+                                 -urados_data_t -lib_t }:file
+    { execute entrypoint execute_no_trans };
+neverallow urados_system_app_t lib_t:file { entrypoint execute_no_trans };
 neverallow urados_system_app_t urados_run_t:dir { write create add_name
     remove_name rename unlink relabelto };
 neverallow urados_system_app_t urados_run_t:file { write create append
