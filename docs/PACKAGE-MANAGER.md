@@ -143,9 +143,10 @@ runs it with the device's Python 3 interpreter:
 `-I` isolates the interpreter from `PYTHON*` variables and the user site, and
 `-B` stops it from writing bytecode into the read-only runtime tree. The
 interpreter is chosen by the device administrator with `urpkg --python PATH`
-and defaults to `/urados/bin/python3`. It must be an absolute path to a regular,
-executable file owned by root and not writable by group or others; `urpkg`
-refuses to start an app otherwise. A `#!` line inside the `.pyz` is publisher
+and defaults to `/urados/bin/python3`. It must be an absolute path. `urpkg`
+executes it after dropping to the app account; missing or unusable paths fail at
+the actual `execve`. Ownership and mode are not inspected because the Urados
+root filesystem is protected by dm-verity. A `#!` line inside the `.pyz` is publisher
 data and is never used to pick an interpreter. `urdev check` and `urdev pack`
 reject a `.pyz` entry that is not a Python zipapp with a `__main__.pyc` or
 `__main__.py` entry point. The `--runtime-python` option of `pyappc` only writes

@@ -14,8 +14,8 @@
  *   --system-keys DIR  CA roots that sign system apps. Default: <root>/etc/urados/system-keys.
  *                      These roots never verify user apps, and the user roots never
  *                      verify system apps.
- *   --python PATH      Device Python 3 that runs PyApp .pyz entries. Absolute, root-owned,
- *                      not group- or world-writable. Default: /urados/bin/python3.
+ *   --python PATH      Device Python 3 that runs PyApp .pyz entries. Absolute path;
+ *                      execution is checked by the confined child. Default: /urados/bin/python3.
  *   --system           install, verify, update: treat the package as a system app.
  *                      The package must be signed under --system-keys and its signed
  *                      manifest must contain <system>true</system>. System apps run as root.
