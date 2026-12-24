@@ -93,6 +93,7 @@ def main() -> int:
     parser.add_argument("--bits", type=int, default=3072, help="publisher RSA key size")
     parser.add_argument("--root-passphrase", help="root passphrase; omitted means prompt securely")
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--urdev", help="urdev executable used to create the CSR")
     args = parser.parse_args()
 
     if not args.name or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in args.name):
@@ -103,6 +104,8 @@ def main() -> int:
         parser.error("--bits must be at least 2048")
     if shutil.which(args.openssl) is None:
         parser.error(f"OpenSSL executable not found: {args.openssl}")
+    if args.urdev and shutil.which(args.urdev) is None and not Path(args.urdev).is_file():
+        parser.error(f"urdev executable not found: {args.urdev}")
 
     root_key = args.root_key.expanduser().resolve()
     root_cert = args.root_cert.expanduser().resolve()
@@ -133,10 +136,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="urados-cert-") as tmp:
         tmpdir = Path(tmp)
-        csr_config = tmpdir / "publisher.cnf"
         pub_ext = tmpdir / "publisher.ext"
         serial = tmpdir / "publisher.srl"
-        subject_config(subject, csr_config)
         pub_ext.write_text(
             "basicConstraints = critical,CA:FALSE\n"
             "keyUsage = critical,digitalSignature\n"
@@ -147,7 +148,17 @@ def main() -> int:
         )
         run(args.openssl, "genpkey", "-algorithm", "RSA", "-pkeyopt", f"rsa_keygen_bits:{args.bits}", "-out", str(pub_key))
         os.chmod(pub_key, 0o600)
-        run(args.openssl, "req", "-new", "-sha256", "-key", str(pub_key), "-out", str(csr), "-config", str(csr_config))
+        if args.urdev:
+            run(
+                args.urdev, "csr", str(pub_key), str(csr),
+                "--country", args.country, "--state", args.state, "--locality", args.locality,
+                "--organization", args.organization, "--organizational-unit", args.organizational_unit,
+                "--common-name", args.common_name, "--email", args.email,
+            )
+        else:
+            csr_config = tmpdir / "publisher.cnf"
+            subject_config(subject, csr_config)
+            run(args.openssl, "req", "-new", "-sha256", "-key", str(pub_key), "-out", str(csr), "-config", str(csr_config))
         os.chmod(csr, 0o644)
         run(
             args.openssl, "x509", "-req", "-sha256", "-in", str(csr), "-CA", str(root_cert),

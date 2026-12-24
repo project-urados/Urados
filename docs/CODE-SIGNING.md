@@ -94,7 +94,8 @@ python3 tools/make_urados_certs.py \
   --organization "Example Company" \
   --organizational-unit "PyApp Publishers" \
   --common-name "Example PyApp Publisher" \
-  --email developer@example.com
+  --email developer@example.com \
+  --urdev ./pkg_mgr/build/urdev
 ```
 
 The root certificate remains the stable trust anchor installed in the device
@@ -104,7 +105,10 @@ argument. It also writes the CSR and leaf certificate for inspection. The
 root passphrase is prompted securely unless `--root-passphrase` is explicitly
 provided for automation; it is never placed in an OpenSSL command-line
 argument. The generated publisher key is unencrypted for direct use by the
-local build tool and is written with mode `0600`.
+local build tool and is written with mode `0600`. When `--urdev` is supplied,
+the helper uses `urdev csr` to create the CSR with the exact subject fields;
+OpenSSL then uses the existing root CA to sign that CSR. `urdev` does not act
+as a CA and does not sign certificates itself.
 
 For example:
 
