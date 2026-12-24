@@ -78,6 +78,43 @@ Install only `urados-root.crt` on the device. Do not install or distribute
 the root is a trust anchor and is allowed to sign publisher leaves, but it is
 not allowed to sign packages directly as a CA certificate.
 
+### Development certificate helper
+
+For local Urados and PyApp development, the repository includes a Python 3
+helper that issues a publisher certificate from an existing, stable root CA.
+It never creates, replaces, or copies the root CA. The root private key must
+be an encrypted PKCS#8 key using PBKDF2/HMAC-SHA256 and AES-256-CBC:
+
+```sh
+python3 tools/make_urados_certs.py \
+  --root-key ./ca/urados-root-encrypted.key \
+  --root-cert ./ca/urados-root.crt \
+  --out-dir ./urados-certs --name pyapp \
+  --country US --state California --locality "San Francisco" \
+  --organization "Example Company" \
+  --organizational-unit "PyApp Publishers" \
+  --common-name "Example PyApp Publisher" \
+  --email developer@example.com
+```
+
+The root certificate remains the stable trust anchor installed in the device
+trust directory. The helper writes `pyapp-private.pem` for `urdev pack` or
+`pyappc`, and the leaf-only `pyapp-chain.pem` for the package's `--cert`
+argument. It also writes the CSR and leaf certificate for inspection. The
+root passphrase is prompted securely unless `--root-passphrase` is explicitly
+provided for automation; it is never placed in an OpenSSL command-line
+argument. The generated publisher key is unencrypted for direct use by the
+local build tool and is written with mode `0600`.
+
+For example:
+
+```sh
+pyapp/build/pyappc build ./my-python-app my-python-app.zip \
+  --name my-python-app --version 1.0.0 \
+  --key ./urados-certs/pyapp-private.pem \
+  --cert ./urados-certs/pyapp-chain.pem
+```
+
 ## CA operator workflow
 
 Review and approve the CSR according to your enrollment policy. Keep the CA private key in a controlled offline signing environment. Issue a publisher leaf certificate with a short, policy-appropriate lifetime and these extensions:
