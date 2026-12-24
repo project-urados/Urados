@@ -21,6 +21,8 @@ import tempfile
 
 
 REQUIRED_CIPHER_MARKERS = ("PBES2", "PBKDF2", "aes-256-cbc", "hmacWithSHA256")
+MIN_RSA_BITS = 2048
+MAX_RSA_BITS = 4096
 
 
 def run(*args: str, input_data: bytes | None = None, quiet: bool = False) -> subprocess.CompletedProcess[bytes]:
@@ -68,9 +70,11 @@ def validate_root(openssl: str, root_key: Path, root_cert: Path, passphrase: byt
     details = run(openssl, "x509", "-in", str(root_cert), "-noout", "-text", quiet=True).stdout.decode()
     if "CA:TRUE" not in details or "Certificate Sign" not in details:
         raise ValueError("root certificate must be a CA with keyCertSign")
+    if "Public Key Algorithm: rsaEncryption" not in details:
+        raise ValueError("root certificate must use an RSA public key")
     key_match = re.search(r"Public-Key: \((\d+) bit\)", details)
-    if not key_match or int(key_match.group(1)) < 2048:
-        raise ValueError("root certificate must use an RSA/EC key of at least 2048/256-bit strength")
+    if not key_match or not MIN_RSA_BITS <= int(key_match.group(1)) <= MAX_RSA_BITS:
+        raise ValueError(f"root certificate RSA key must be between {MIN_RSA_BITS} and {MAX_RSA_BITS} bits")
     run(openssl, "verify", "-CAfile", str(root_cert), str(root_cert), quiet=True)
 
 
@@ -100,8 +104,8 @@ def main() -> int:
         parser.error("--name may contain only letters, digits, underscore, and hyphen")
     if args.days < 1 or args.days > 36500:
         parser.error("--days must be between 1 and 36500")
-    if args.bits < 2048:
-        parser.error("--bits must be at least 2048")
+    if not MIN_RSA_BITS <= args.bits <= MAX_RSA_BITS:
+        parser.error(f"--bits must be between {MIN_RSA_BITS} and {MAX_RSA_BITS}")
     if shutil.which(args.openssl) is None:
         parser.error(f"OpenSSL executable not found: {args.openssl}")
     if args.urdev and shutil.which(args.urdev) is None and not Path(args.urdev).is_file():

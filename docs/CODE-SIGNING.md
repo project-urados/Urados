@@ -105,7 +105,9 @@ argument. It also writes the CSR and leaf certificate for inspection. The
 root passphrase is prompted securely unless `--root-passphrase` is explicitly
 provided for automation; it is never placed in an OpenSSL command-line
 argument. The generated publisher key is unencrypted for direct use by the
-local build tool and is written with mode `0600`. When `--urdev` is supplied,
+local build tool and is written with mode `0600`. Both the root and publisher
+keys must be RSA keys from 2048 through 4096 bits; the helper defaults to
+3072-bit publisher keys. When `--urdev` is supplied,
 the helper uses `urdev csr` to create the CSR with the exact subject fields;
 OpenSSL then uses the existing root CA to sign that CSR. `urdev` does not act
 as a CA and does not sign certificates itself.
