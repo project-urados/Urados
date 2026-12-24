@@ -108,7 +108,7 @@ Create a project skeleton:
 urdev init ./my-app my-app 1.0.0
 ```
 
-Put the application entry point and other payload files under `./my-app/app/`. The generated manifest uses the compatibility prefix `system_cache/app/<entry>`, which `urpkg start` maps to `/run/app/<name>/<entry>`. Validate the project before packaging:
+Put the application entry point and other payload files under `./my-app/app/`. The generated manifest uses the canonical logical prefix `apps/<entry>`, which `urpkg start` maps to `/run/app/<name>/<entry>`. Older `system_cache/app/<entry>` manifests remain accepted for compatibility. Validate the project before packaging:
 
 ```sh
 urdev check ./my-app
@@ -152,7 +152,7 @@ sudo urpkg install my-app-1.0.0.zip
 sudo urpkg start my-app -- hello world
 ```
 
-`install` stores the signed archive and creates the app's data home and persistent permissions. The init system mounts `/run` as tmpfs and creates `/run/app` as root-owned mode `0711` during boot; `start` validates that parent, verifies the archive, and freshly extracts its payload into `/run/app/<name>` before executing it. Persistent app data is stored under `/data/app/<name>/data`; `system_cache/app/` remains the logical manifest entry prefix for package compatibility but is mapped to the runtime payload root.
+`install` stores the signed archive and creates the app's data home and persistent permissions. The init system mounts `/run` as tmpfs and creates `/run/app` as root-owned mode `0711` during boot; `start` validates that parent, verifies the archive, and freshly extracts its payload into `/run/app/<name>` before executing it. Persistent app data is stored under `/data/app/<name>/data`; `apps/` is the logical manifest entry prefix and is mapped to the runtime payload root. The old `system_cache/app/` prefix remains accepted for package compatibility.
 
 For staged testing without touching the host’s `/data` or account files, use the `--root DIR` option. This mode is intentionally not a production security boundary.
 
@@ -168,7 +168,7 @@ The main boundaries are:
 
 Known limits: because the app UID owns its runtime tree and data home, it can change their permissions or modify its own runtime after launch. Every successful `start` verifies and freshly extracts the trusted package before execution, but the tree is not immutable to its owner. An app can also execute programs from its data home unless the filesystem is separately mounted `noexec`, and interpreted scripts remain unrestricted. See [`docs/APP-SANDBOX.md`](docs/APP-SANDBOX.md) for the permission model and its limits.
 
-The signed archive is the source of truth; package code is freshly verified and extracted for every start. The `system_cache/app/` manifest prefix is retained as a compatibility convention, not a persistent directory. Interpreted shell scripts remain a separate consideration: a trusted shell can interpret a readable script even when the kernel would deny direct execution of that script file.
+The signed archive is the source of truth; package code is freshly verified and extracted for every start. Neither `apps/` nor the legacy `system_cache/app/` prefix is a persistent directory; both are logical manifest paths. Interpreted shell scripts remain a separate consideration: a trusted shell can interpret a readable script even when the kernel would deny direct execution of that script file.
 
 ## Tests
 

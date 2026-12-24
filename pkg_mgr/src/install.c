@@ -707,7 +707,7 @@ out:
 static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
                      const char *entry, int system, int argc, char **argv)
 {
-    char home[PKG_PATH_MAX], path[PKG_PATH_MAX];
+    char home[PKG_PATH_MAX], path[PKG_PATH_MAX], suffix[PKG_PATH_MAX];
     char userenv[PKG_NAME_MAX + 8], homeenv[PKG_PATH_MAX + 8];
     char systemen[PKG_NAME_MAX + 32];
     char *app_argv[PKG_ARGS_MAX + 2];
@@ -720,12 +720,14 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
         msg_err("too many arguments (max %d)", PKG_ARGS_MAX);
         return -1;
     }
+    if (pkg_entry_suffix(entry, suffix, sizeof(suffix)) != 0)
+        return -1;
     /* The app process gets exactly its dedicated primary group, nothing else from
      * host account configuration. */
     groups[0] = gid;
     snprintf(home, sizeof(home), "%s/%s/%s", PKG_APPDATA_DIR, name, PKG_APP_DATA_SUBDIR);
-    snprintf(path, sizeof(path), "%s/%s/%s", PKG_RUN_DIR, name,
-             entry + strlen(PKG_ENTRY_PREFIX));
+    if (snprintf(path, sizeof(path), "%s/%s/%s", PKG_RUN_DIR, name, suffix) >= (int)sizeof(path))
+        return -1;
     snprintf(userenv, sizeof(userenv), "USER=%s", name);
     snprintf(homeenv, sizeof(homeenv), "HOME=%s", home);
     snprintf(systemen, sizeof(systemen), "%s=%s", PKG_SYSTEM_ENV, name);

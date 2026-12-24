@@ -6,7 +6,7 @@
  *   <package>
  *     <name>notes</name>                         required, pkg_name_valid
  *     <version>1.2.0</version>                   required, pkg_version_valid
- *     <entry>system_cache/app/bin/notes</entry>  required compatibility prefix;
+ *     <entry>apps/bin/notes</entry>               required canonical prefix;
  *                                                 runtime maps suffix to /run/app/<name>
  *     <label>Notes</label>                       optional
  *     <description>...</description>             optional
@@ -82,8 +82,8 @@ static int store_field(pkg_manifest *m, int idx, const char *value, const char *
         return store(m->version, sizeof(m->version), value, fname, err, errlen);
     case F_ENTRY:
         if (pkg_entry_zipname(value, zipname, sizeof(zipname)) != 0) {
-            pkg_seterr(err, errlen, "entry '%s' must be a safe path under %s",
-                       value, PKG_ENTRY_PREFIX);
+            pkg_seterr(err, errlen, "entry '%s' must be a safe path under %s (legacy %s also accepted)",
+                       value, PKG_ENTRY_PREFIX, PKG_LEGACY_ENTRY_PREFIX);
             return -1;
         }
         return store(m->entry, sizeof(m->entry), value, fname, err, errlen);

@@ -111,11 +111,17 @@ my-python-app/
 └── signing/            # optional build notes/configuration; never packaged
 ```
 
-`pyappc` compiles all `.py` files from `py/` and `lib/` into one bundled
-`app/pyapp/bundle.pyc`; duplicate module names are rejected. `py/main.py`
-must define `main()`. It generates `app/start.sh`, which runs the bundle with
-the device's `/usr/bin/python3`, and generates a manifest whose entry is
-`system_cache/app/start.sh`.
+`pyappc` reads rules from `Appconfig` by default (with `pyapp.conf` retained
+as a compatibility fallback), for example
+`TestFile.pyz=src/test/*`. Appconfig files can include other Appconfig files
+with `include=path/to/other.appconfig`; includes are resolved relative to the
+file containing the directive and processed depth-first in declaration order.
+Include cycles are rejected. Each `.pyz` rule creates a compressed executable zipapp
+containing compiled `.pyc` files; `__main__.py` or `main.py` is used as the
+archive entry point. The source tree's `lib/` directory is copied beside the
+archives in the package payload, and is made available to the archive at
+runtime. The first `.pyz` rule is the package entry, with a manifest entry such
+as `apps/TestFile.pyz`. No `start.sh` or Python source files are generated.
 
 ```sh
 make pyapp
@@ -128,7 +134,8 @@ pyapp/build/pyappc build ./my-python-app my-python-app-1.0.0.zip \
 The output is an ordinary signed Urados package and is installed and confined
 by `urpkg` like any other user app. The compiler does not build or bundle a
 Python interpreter; the target device must provide Python 3 at
-`/usr/bin/python3`. The complete SQLite3/ctypes example is in
+`/urados/bin/python3` (or `/bin/python3` when selected with
+`--runtime-python`). The complete SQLite3/ctypes example is in
 `pyapp/examples/sqlite-ctypes/`.
 
 ## Configure device trust
@@ -163,7 +170,7 @@ Start an installed application and pass arguments after the application name:
 sudo urpkg start my-app -- hello world
 ```
 
-`urpkg install` verifies and stores the signed archive, creates a dedicated user and primary group named after the app, and creates its private data home. It does not persist an extracted package-code tree. `urpkg start` verifies the root-owned archive again, extracts the payload into a fresh tree under `/run/app/<name>`, atomically publishes it, drops privileges in the child process, sets `no_new_privs`, clears the inherited environment, and executes the manifest entry from that runtime tree. The established manifest prefix `system_cache/app/` remains accepted for package compatibility and is mapped to the payload root under `/run/app/<name>`.
+`urpkg install` verifies and stores the signed archive, creates a dedicated user and primary group named after the app, and creates its private data home. It does not persist an extracted package-code tree. `urpkg start` verifies the root-owned archive again, extracts the payload into a fresh tree under `/run/app/<name>`, atomically publishes it, drops privileges in the child process, sets `no_new_privs`, clears the inherited environment, and executes the manifest entry from that runtime tree. The canonical `apps/` prefix is mapped to the payload root under `/run/app/<name>`; `system_cache/app/` remains accepted for old packages.
 
 ## Command reference
 
@@ -215,7 +222,7 @@ Publish a system app the same way as a user app, but sign it with a publisher ce
 <package>
   <name>sysd</name>
   <version>1.0.0</version>
-  <entry>system_cache/app/sysd</entry>
+  <entry>apps/sysd</entry>
   <system>true</system>
 </package>
 ```

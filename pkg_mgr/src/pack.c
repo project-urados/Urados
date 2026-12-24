@@ -4,7 +4,7 @@
  * Project layout (the developer's source tree):
  *   <dir>/manifest.xml   package manifest (schema in manifest.c)
  *   <dir>/app/...        payload, run from /run/app/<name>/... (manifest entry
- *                        keeps the system_cache/app/ compatibility prefix)
+ *                        uses the apps/ logical prefix)
  *
  * pack hashes every file with SHA-256, builds META-INF/MANIFEST.MF and
  * META-INF/CERT.SF (see meta_files.c), signs CERT.SF with the publisher key
@@ -181,8 +181,17 @@ int pkg_check_project(const char *dir, pkg_manifest *m, char *err, size_t errlen
     }
     if (pkg_manifest_parse(buf, len, m, err, errlen) != 0)
         goto out;
-    snprintf(path, sizeof(path), "%s/app/%s", dir,
-             m->entry + strlen(PKG_ENTRY_PREFIX));
+    {
+        char suffix[PKG_PATH_MAX];
+        if (pkg_entry_suffix(m->entry, suffix, sizeof(suffix)) != 0) {
+            pkg_seterr(err, errlen, "invalid entry path %s", m->entry);
+            goto out;
+        }
+        if (snprintf(path, sizeof(path), "%s/app/%s", dir, suffix) >= (int)sizeof(path)) {
+            pkg_seterr(err, errlen, "entry path is too long");
+            goto out;
+        }
+    }
     if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
         pkg_seterr(err, errlen, "entry file %s is missing", path);
         goto out;

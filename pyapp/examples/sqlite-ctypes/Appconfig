@@ -1,0 +1,2 @@
+# The first archive is the package entry point.
+SQLiteCtypes.pyz=py/*

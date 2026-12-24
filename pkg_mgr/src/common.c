@@ -163,20 +163,44 @@ int pkg_path_safe(const char *p)
 }
 
 /*
- * A manifest <entry> must use the compatibility prefix system_cache/app/.
- * Writes the matching ZIP name ("app/<rest>") to out; start later maps the
- * payload root to /run/app/<name>. Returns 0 on success.
+ * A manifest <entry> uses apps/; system_cache/app/ remains accepted for old
+ * packages. The suffix maps to the payload root under /run/app/<name>.
  */
 int pkg_entry_zipname(const char *entry, char *out, size_t outlen)
 {
-    size_t plen = strlen(PKG_ENTRY_PREFIX);
+    const char *suffix;
     int n;
 
-    if (!entry || strncmp(entry, PKG_ENTRY_PREFIX, plen) != 0)
+    if (!entry)
         return -1;
-    if (!pkg_path_safe(entry + plen))
+    if (strncmp(entry, PKG_ENTRY_PREFIX, strlen(PKG_ENTRY_PREFIX)) == 0)
+        suffix = entry + strlen(PKG_ENTRY_PREFIX);
+    else if (strncmp(entry, PKG_LEGACY_ENTRY_PREFIX, strlen(PKG_LEGACY_ENTRY_PREFIX)) == 0)
+        suffix = entry + strlen(PKG_LEGACY_ENTRY_PREFIX);
+    else
         return -1;
-    n = snprintf(out, outlen, "%s%s", PKG_ZIP_APP_PREFIX, entry + plen);
+    if (!pkg_path_safe(suffix))
+        return -1;
+    n = snprintf(out, outlen, "%s%s", PKG_ZIP_APP_PREFIX, suffix);
+    return (n < 0 || (size_t)n >= outlen) ? -1 : 0;
+}
+
+int pkg_entry_suffix(const char *entry, char *out, size_t outlen)
+{
+    const char *suffix;
+    int n;
+
+    if (!entry)
+        return -1;
+    if (strncmp(entry, PKG_ENTRY_PREFIX, strlen(PKG_ENTRY_PREFIX)) == 0)
+        suffix = entry + strlen(PKG_ENTRY_PREFIX);
+    else if (strncmp(entry, PKG_LEGACY_ENTRY_PREFIX, strlen(PKG_LEGACY_ENTRY_PREFIX)) == 0)
+        suffix = entry + strlen(PKG_LEGACY_ENTRY_PREFIX);
+    else
+        return -1;
+    if (!pkg_path_safe(suffix))
+        return -1;
+    n = snprintf(out, outlen, "%s", suffix);
     return (n < 0 || (size_t)n >= outlen) ? -1 : 0;
 }
 

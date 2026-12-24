@@ -84,7 +84,8 @@
 #define PKG_RUN_DIR        "/run/app"
 #define PKG_USER_UTILS     "/urados/bin/user"
 #define PKG_ZIP_APP_PREFIX "app/"             /* payload prefix inside the zip */
-#define PKG_ENTRY_PREFIX   "system_cache/app/"/* manifest <entry> prefix */
+#define PKG_ENTRY_PREFIX   "apps/"            /* canonical manifest <entry> prefix */
+#define PKG_LEGACY_ENTRY_PREFIX "system_cache/app/" /* accepted for old packages */
 
 typedef struct {
     char name[PKG_NAME_MAX + 1];
@@ -92,7 +93,7 @@ typedef struct {
     char label[PKG_LABEL_MAX + 1];
     char description[PKG_DESC_MAX + 1];
     char author[PKG_AUTHOR_MAX + 1];
-    char entry[PKG_ENTRY_MAX + 1];   /* e.g. system_cache/app/bin/notes */
+    char entry[PKG_ENTRY_MAX + 1];   /* e.g. apps/bin/notes */
     int system;                      /* <system>true</system>: system trust/PATH class, see PACKAGE-MANAGER.md */
 } pkg_manifest;
 
@@ -140,6 +141,7 @@ int  pkg_version_valid(const char *v);
 int  pkg_path_safe(const char *p);
 int  pkg_version_compare(const char *a, const char *b);
 int  pkg_entry_zipname(const char *entry, char *out, size_t outlen);
+int  pkg_entry_suffix(const char *entry, char *out, size_t outlen);
 int  pkg_digest_cmp(const void *a, const void *b);
 void pkg_hex_encode(const unsigned char *md, size_t len, char hex[65]);
 void pkg_sha256(const void *data, size_t len, char hex[65]);

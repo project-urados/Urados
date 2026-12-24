@@ -109,12 +109,12 @@ expect_fail "modified payload is rejected" "$URPKG" --root "$ROOT" verify "$T/ta
 
 echo "== manifest validation"
 rm -rf "$T/bad" && cp -r "$T/notes" "$T/bad"
-sed 's#system_cache/app/notes#../etc/passwd#' "$T/notes/manifest.xml" >"$T/bad/manifest.xml"
-expect_fail "entry outside system_cache/app is rejected" "$URDEV" check "$T/bad"
+sed 's#apps/notes#../etc/passwd#' "$T/notes/manifest.xml" >"$T/bad/manifest.xml"
+expect_fail "entry outside apps/ is rejected" "$URDEV" check "$T/bad"
 {
     echo '<?xml version="1.0"?>'
     echo '<!DOCTYPE package [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
-    echo '<package><name>notes</name><version>1.0.0</version><entry>system_cache/app/notes</entry><label>&x;</label></package>'
+    echo '<package><name>notes</name><version>1.0.0</version><entry>apps/notes</entry><label>&x;</label></package>'
 } >"$T/bad/manifest.xml"
 expect_fail "DOCTYPE with an external entity is rejected" "$URDEV" check "$T/bad"
 
