@@ -694,14 +694,49 @@ out:
 }
 
 /*
+ * A .pyz entry (PyApp zipapp) runs under the device Python 3 that the
+ * administrator selects with --python (default /urados/bin/python3). The
+ * shebang line inside the package is publisher-controlled and is never used.
+ * The interpreter is checked on the host side of --root, before the fork, and
+ * must be a regular file owned by root that group and others cannot write, so
+ * an app cannot swap the interpreter that runs other apps.
+ */
+static int check_interpreter(const pkg_opts *o)
+{
+    char host[PKG_PATH_MAX];
+    struct stat st;
+
+    if (!o->python || o->python[0] != '/') {
+        msg_err("--python must be an absolute path");
+        return -1;
+    }
+    if (snprintf(host, sizeof(host), "%s%s", o->root, o->python) >= (int)sizeof(host)) {
+        msg_err("--python path is too long");
+        return -1;
+    }
+    /* stat follows symlinks, so the file that actually runs is the one checked. */
+    if (stat(host, &st) != 0 || !S_ISREG(st.st_mode)) {
+        msg_err("Python interpreter %s is missing or not a regular file", o->python);
+        return -1;
+    }
+    if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) || !(st.st_mode & S_IXUSR)) {
+        msg_err("Python interpreter %s must be root-owned, executable, and not group- or world-writable",
+                o->python);
+        return -1;
+    }
+    return 0;
+}
+
+/*
  * Runs an app under its own account. The forked child is the only process that
  * holds root, and it gives that up irreversibly before exec:
  *   1. --root staging only: chroot into the staging tree;
  *   2. supplementary groups = {users}, then setgid, then setuid;
  *   3. confirm root cannot be regained;
  *   4. set no_new_privs, so setuid/setgid binaries cannot raise privilege;
- *   5. enter the app data home, clear the environment, exec the verified
- *      package entry under /run/app/<name>.
+ *   5. enter the app data home, clear the environment, and exec the verified
+ *      package entry under /run/app/<name>. A .pyz entry is exec'd as
+ *      "<python> -I -B <entry> args...", so the device interpreter runs it.
  * no_new_privs is a plain kernel flag; no MAC policy is involved.
  */
 static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
@@ -710,10 +745,10 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
     char home[PKG_PATH_MAX], path[PKG_PATH_MAX], suffix[PKG_PATH_MAX];
     char userenv[PKG_NAME_MAX + 8], homeenv[PKG_PATH_MAX + 8];
     char systemen[PKG_NAME_MAX + 32];
-    char *app_argv[PKG_ARGS_MAX + 2];
+    char *app_argv[PKG_ARGS_MAX + 4];
     char *envp[6];
     gid_t groups[1];
-    int n = 0, i, status = 0;
+    int n = 0, i, status = 0, pyz;
     pid_t pid;
 
     if (argc > PKG_ARGS_MAX) {
@@ -721,6 +756,9 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
         return -1;
     }
     if (pkg_entry_suffix(entry, suffix, sizeof(suffix)) != 0)
+        return -1;
+    pyz = pkg_entry_is_pyz(entry);
+    if (pyz && check_interpreter(o) != 0)
         return -1;
     /* The app process gets exactly its dedicated primary group, nothing else from
      * host account configuration. */
@@ -737,6 +775,13 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
     envp[3] = "LANG=C";
     envp[4] = system ? systemen : NULL;
     envp[5] = NULL;
+    if (pyz) {
+        /* -I: isolated mode ignores PYTHON* variables and the user site;
+         * -B: never write bytecode into the app's read-only runtime tree. */
+        app_argv[n++] = (char *)o->python;
+        app_argv[n++] = (char *)"-I";
+        app_argv[n++] = (char *)"-B";
+    }
     app_argv[n++] = path;
     for (i = 0; i < argc; i++)
         app_argv[n++] = argv[i];
@@ -759,7 +804,8 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
         if (chdir(home) != 0)
             _exit(125);
         umask(0077);
-        execve(path, app_argv, envp);
+        /* app_argv[0] is the device interpreter for a .pyz, else the entry itself. */
+        execve(app_argv[0], app_argv, envp);
         _exit(127);
     }
     while (waitpid(pid, &status, 0) < 0) {
@@ -773,6 +819,8 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
 
         if (code == 125)
             msg_err("could not switch '%s' to its app account or confine it", name);
+        else if (code == 127 && pyz)
+            msg_err("cannot run %s with Python interpreter %s", entry, o->python);
         else if (code == 127)
             msg_err("cannot execute %s", entry);
         return code;

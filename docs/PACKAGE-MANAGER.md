@@ -133,9 +133,24 @@ pyapp/build/pyappc build ./my-python-app my-python-app-1.0.0.zip \
 
 The output is an ordinary signed Urados package and is installed and confined
 by `urpkg` like any other user app. The compiler does not build or bundle a
-Python interpreter; the target device must provide Python 3 at
-`/urados/bin/python3` (or `/bin/python3` when selected with
-`--runtime-python`). The complete SQLite3/ctypes example is in
+Python interpreter. A `.pyz` manifest entry is not executed directly: `urpkg start`
+runs it with the device's Python 3 interpreter:
+
+```text
+<device python> -I -B /run/app/<name>/<Entry>.pyz [args...]
+```
+
+`-I` isolates the interpreter from `PYTHON*` variables and the user site, and
+`-B` stops it from writing bytecode into the read-only runtime tree. The
+interpreter is chosen by the device administrator with `urpkg --python PATH`
+and defaults to `/urados/bin/python3`. It must be an absolute path to a regular,
+executable file owned by root and not writable by group or others; `urpkg`
+refuses to start an app otherwise. A `#!` line inside the `.pyz` is publisher
+data and is never used to pick an interpreter. `urdev check` and `urdev pack`
+reject a `.pyz` entry that is not a Python zipapp with a `__main__.pyc` or
+`__main__.py` entry point. The `--runtime-python` option of `pyappc` only writes
+a `#!` line into the `.pyz`, which `urpkg` ignores. Use `urpkg --python` to select
+the interpreter. The complete SQLite3/ctypes example is in
 `pyapp/examples/sqlite-ctypes/`.
 
 ## Configure device trust
@@ -190,14 +205,14 @@ CSR subject options are `--common-name`, `--country`, `--state`, `--locality`, `
 
 ```text
 urpkg [--root DIR] [--keys DIR] verify <package.zip>
-urpkg [--root DIR] [--keys DIR] install <source>
-urpkg [--root DIR] [--keys DIR] start <name> [args...]
+urpkg [--root DIR] [--keys DIR] [--python PATH] install <source>
+urpkg [--root DIR] [--keys DIR] [--python PATH] start <name> [args...]
 urpkg [--root DIR] [--keys DIR] stop [--force] [--timeout SEC] <name>
 urpkg [--root DIR] [--keys DIR] update [--force] [--timeout SEC] <source>
 urpkg [--root DIR] [--keys DIR] uninstall [--force] [--timeout SEC] <name>
 ```
 
-`--keys DIR` selects the administrator trust directory. By default it is `<root>/etc/urados/keys`. `--root DIR` prefixes device paths and is intended for staged development and tests; it is not a security boundary.
+`--keys DIR` selects the administrator trust directory. By default it is `<root>/etc/urados/keys`. `--python PATH` selects the device Python 3 that runs `.pyz` (PyApp) entries; the default is `/urados/bin/python3`. `--root DIR` prefixes device paths and is intended for staged development and tests; it is not a security boundary.
 
 System apps add two options: `--system-keys DIR` (default `<root>/etc/urados/system-keys`) and `--system` on `install`, `verify` and `update`:
 

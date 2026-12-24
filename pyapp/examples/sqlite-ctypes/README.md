@@ -18,4 +18,6 @@ The example's `pyapp.conf` contains `SQLiteCtypes.pyz=py/*`. `pyappc` compiles
 the selected files into a compressed, executable `SQLiteCtypes.pyz` containing
 `.pyc` files, copies `lib/` into the package payload, and asks `urdev pack` to
 sign the resulting package. The manifest entry is `apps/SQLiteCtypes.pyz`; no
-`start.sh` or Python source files are included.
+`start.sh` or Python source files are included. At start, `urpkg` runs the
+`.pyz` with the device Python 3 as `python3 -I -B`, so the target device must
+provide `/urados/bin/python3`, or be configured with `urpkg --python PATH`.

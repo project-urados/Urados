@@ -41,7 +41,7 @@ Each app process is started by the root `urpkg` process in a forked child that:
 2. sets supplementary groups to exactly `{users}`, then sets the primary GID and app UID;
 3. checks that `setuid(0)` now fails;
 4. sets `no_new_privs`, so setuid/setgid binaries and file capabilities cannot raise its privilege again;
-5. enters the app's data home, sets `umask 0077`, clears the inherited environment to `PATH=/urados/bin/user`, `HOME`, `USER` and `LANG`, and execs the verified entry under `/run/app/<name>`.
+5. enters the app's data home, sets `umask 0077`, clears the inherited environment to `PATH=/urados/bin/user`, `HOME`, `USER` and `LANG`, and execs the verified entry under `/run/app/<name>`. A `.pyz` (PyApp) entry is exec'd as `<device python> -I -B /run/app/<name>/<entry>.pyz`; the device Python is checked before the fork to be root-owned, executable and not group- or world-writable.
 
 The UID/GID drop and `no_new_privs` are the privilege boundary.
 

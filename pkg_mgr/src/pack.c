@@ -163,8 +163,57 @@ static int cmp_items(const void *a, const void *b)
 }
 
 /*
+ * A .pyz entry must be a Python zipapp: an optional "#!" line followed by a zip
+ * archive whose __main__.pyc or __main__.py is the entry point (the layout
+ * written by pyappc and by python -m zipapp). The file is opened in memory,
+ * so it is read once and the disk copy is never trusted to change underneath.
+ */
+static int check_pyz(const char *path, char *err, size_t errlen)
+{
+    unsigned char *buf = NULL;
+    size_t len = 0, off = 0;
+    zip_source_t *src;
+    zip_t *z;
+    int rc = -1;
+
+    if (pkg_read_file(path, PKG_FILE_MAX, &buf, &len) != 0) {
+        pkg_seterr(err, errlen, "cannot read %s: %s", path, strerror(errno));
+        return -1;
+    }
+    if (len >= 2 && buf[0] == '#' && buf[1] == '!') {
+        unsigned char *nl = memchr(buf, '\n', len);
+
+        if (!nl) {
+            pkg_seterr(err, errlen, "%s has an unterminated #! line", path);
+            goto out;
+        }
+        off = (size_t)(nl - buf) + 1;
+    }
+    src = zip_source_buffer_create(buf + off, len - off, 0, NULL);
+    if (!src) {
+        pkg_seterr(err, errlen, "out of memory");
+        goto out;
+    }
+    /* On failure libzip does not free the source, so it is freed here. */
+    z = zip_open_from_source(src, ZIP_RDONLY, NULL);
+    if (!z) {
+        zip_source_free(src);
+        pkg_seterr(err, errlen, "%s is not a Python zipapp", path);
+        goto out;
+    }
+    if (zip_name_locate(z, "__main__.pyc", 0) < 0 && zip_name_locate(z, "__main__.py", 0) < 0)
+        pkg_seterr(err, errlen, "%s has no __main__.pyc or __main__.py entry point", path);
+    else
+        rc = 0;
+    zip_close(z);
+out:
+    free(buf);
+    return rc;
+}
+
+/*
  * Checks that <dir>/manifest.xml parses and that its entry names a regular
- * file under <dir>/app/.
+ * file under <dir>/app/. A .pyz entry must also be a Python zipapp.
  */
 int pkg_check_project(const char *dir, pkg_manifest *m, char *err, size_t errlen)
 {
@@ -196,6 +245,8 @@ int pkg_check_project(const char *dir, pkg_manifest *m, char *err, size_t errlen
         pkg_seterr(err, errlen, "entry file %s is missing", path);
         goto out;
     }
+    if (pkg_entry_is_pyz(m->entry) && check_pyz(path, err, errlen) != 0)
+        goto out;
     rc = 0;
 out:
     free(buf);

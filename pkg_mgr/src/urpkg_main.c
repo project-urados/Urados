@@ -14,6 +14,8 @@
  *   --system-keys DIR  CA roots that sign system apps. Default: <root>/etc/urados/system-keys.
  *                      These roots never verify user apps, and the user roots never
  *                      verify system apps.
+ *   --python PATH      Device Python 3 that runs PyApp .pyz entries. Absolute, root-owned,
+ *                      not group- or world-writable. Default: /urados/bin/python3.
  *   --system           install, verify, update: treat the package as a system app.
  *                      The package must be signed under --system-keys and its signed
  *                      manifest must contain <system>true</system>. System apps run as root.
@@ -34,7 +36,7 @@
 
 static void usage(FILE *f)
 {
-    fputs("usage: urpkg [--root DIR] [--keys DIR] [--system-keys DIR] <command>\n"
+    fputs("usage: urpkg [--root DIR] [--keys DIR] [--system-keys DIR] [--python PATH] <command>\n"
           "  install [--system] <source>   install a signed package (path or http(s) URL)\n"
           "  start <name> [args...]        verify, extract and run an installed app\n"
           "  verify [--system] <package.zip>\n"
@@ -97,6 +99,7 @@ int main(int argc, char **argv)
     const char *root = "";
     const char *keys = NULL;
     const char *system_keys = NULL;
+    const char *python = PKG_PYTHON_DEFAULT;
     const char *cmd;
     pkg_opts o;
     pkg_stop_opts so;
@@ -111,6 +114,8 @@ int main(int argc, char **argv)
             keys = argv[++i];
         else if (strcmp(argv[i], "--system-keys") == 0 && i + 1 < argc)
             system_keys = argv[++i];
+        else if (strcmp(argv[i], "--python") == 0 && i + 1 < argc)
+            python = argv[++i];
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage(stdout);
             return 0;
@@ -150,6 +155,7 @@ int main(int argc, char **argv)
         system_keys = syskeysbuf;
     }
     o.system_keys_dir = system_keys;
+    o.python = python;
 
     if (strcmp(cmd, "install") == 0) {
         if (parse_options(argc, argv, &i, &so, &system, 0) != 0 || i != argc - 1) {

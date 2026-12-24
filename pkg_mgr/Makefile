@@ -82,6 +82,7 @@ $(BUILD):
 
 test: all $(BUILD)/urpkg_small_limit $(BUILD)/test_extract_limit
 	sh tests/test_cert.sh
+	sh tests/test_pyapp.sh
 	sh tests/test_e2e.sh
 
 clean:

@@ -76,6 +76,8 @@
 #define PKG_SYSTEM_PATH    "/urados/bin/system:/urados/bin/user:/usr/local/sbin:" \
                            "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 #define PKG_KEYS_SUBDIR    "/etc/urados/keys" /* administrator-installed X.509 CA roots */
+#define PKG_PYTHON_DEFAULT "/urados/bin/python3" /* device Python 3 that runs .pyz entries */
+#define PKG_PYZ_SUFFIX     ".pyz"            /* PyApp zipapp entry; run by the device Python */
 #define PKG_DATA_DIR       "/data"
 #define PKG_PROGS_DIR      "/data/app_progs"
 #define PKG_STAGING_DIR    ".staging"
@@ -125,6 +127,7 @@ typedef struct {
     const char *root;            /* "" for the device, or an absolute staging prefix */
     const char *keys_dir;        /* PEM-encoded trusted X.509 CA certificates (user apps) */
     const char *system_keys_dir; /* CA roots that may sign system apps; never used for user apps */
+    const char *python;          /* device Python 3 interpreter for .pyz entries (absolute) */
 } pkg_opts;
 
 /* Options for the commands that stop a running app (stop, update, uninstall). */
@@ -142,6 +145,7 @@ int  pkg_path_safe(const char *p);
 int  pkg_version_compare(const char *a, const char *b);
 int  pkg_entry_zipname(const char *entry, char *out, size_t outlen);
 int  pkg_entry_suffix(const char *entry, char *out, size_t outlen);
+int  pkg_entry_is_pyz(const char *entry);
 int  pkg_digest_cmp(const void *a, const void *b);
 void pkg_hex_encode(const unsigned char *md, size_t len, char hex[65]);
 void pkg_sha256(const void *data, size_t len, char hex[65]);

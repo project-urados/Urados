@@ -204,6 +204,17 @@ int pkg_entry_suffix(const char *entry, char *out, size_t outlen)
     return (n < 0 || (size_t)n >= outlen) ? -1 : 0;
 }
 
+/* True when the manifest entry names a PyApp .pyz zipapp (run by the device Python). */
+int pkg_entry_is_pyz(const char *entry)
+{
+    size_t n, sl = strlen(PKG_PYZ_SUFFIX);
+
+    if (!entry)
+        return 0;
+    n = strlen(entry);
+    return n > sl && strcmp(entry + n - sl, PKG_PYZ_SUFFIX) == 0;
+}
+
 int pkg_digest_cmp(const void *a, const void *b)
 {
     const pkg_digest *x = a;
