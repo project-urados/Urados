@@ -1,6 +1,7 @@
 .test-tmp/
 __pycache__/
 pkg_mgr/build/
+pyapp/build/
 
 # Local device and test logs
 *.log

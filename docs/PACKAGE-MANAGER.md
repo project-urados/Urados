@@ -4,6 +4,7 @@ The package-manager component is in `pkg_mgr/` and produces two binaries:
 
 - `urdev` runs on a publisher or developer workstation. It creates projects, validates manifests, creates keys and CSRs, and signs packages.
 - `urpkg` runs with administrator privileges on a device. It verifies, installs, and starts signed packages.
+- `pyappc` is a C-only build-system compiler for Python 3 applications. It compiles the application modules into a bundled `.pyc`, generates the launcher, and invokes `urdev pack` for signing.
 
 The package format is an APK/JAR-style ZIP with SHA-256 metadata. See [X.509 package signing](CODE-SIGNING.md) for certificate policy and CA operations.
 
@@ -91,6 +92,44 @@ app/...
 ```
 
 The private key is never copied into the ZIP. `META-INF/MANIFEST.MF` hashes the package content, `CERT.SF` signs the manifest metadata, and `CERT.SIG` contains the publisher signature over `CERT.SF`.
+
+## Build a PyApp
+
+`pyappc` is intended for build systems such as Debian or Ubuntu. The compiler
+is implemented in C; it invokes the target host's `python3` only during the
+build to compile Python code objects, and invokes `urdev pack` to perform the
+existing package signing operation. Private signing material is supplied by
+path and is never copied into the staged application.
+
+A PyApp source tree has this layout:
+
+```text
+my-python-app/
+├── py/                 # main.py and Python application modules
+├── lib/                # optional Python library modules
+├── resources/          # optional non-Python application data
+└── signing/            # optional build notes/configuration; never packaged
+```
+
+`pyappc` compiles all `.py` files from `py/` and `lib/` into one bundled
+`app/pyapp/bundle.pyc`; duplicate module names are rejected. `py/main.py`
+must define `main()`. It generates `app/start.sh`, which runs the bundle with
+the device's `/usr/bin/python3`, and generates a manifest whose entry is
+`system_cache/app/start.sh`.
+
+```sh
+make pyapp
+pyapp/build/pyappc build ./my-python-app my-python-app-1.0.0.zip \
+  --name my-python-app --version 1.0.0 \
+  --key company-private.pem --cert company-chain.pem \
+  --urdev pkg_mgr/build/urdev
+```
+
+The output is an ordinary signed Urados package and is installed and confined
+by `urpkg` like any other user app. The compiler does not build or bundle a
+Python interpreter; the target device must provide Python 3 at
+`/usr/bin/python3`. The complete SQLite3/ctypes example is in
+`pyapp/examples/sqlite-ctypes/`.
 
 ## Configure device trust
 

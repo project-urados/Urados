@@ -7,6 +7,7 @@ The creators of Urados also offer selected parts of the operating system as open
 It provides three system components and four primary binaries:
 
 - `urdev` creates an app project, validates its manifest, generates signing material or a CSR, and builds a signed package.
+- `pyappc` is a C-only Python 3 application compiler: it bundles `lib/` and `py/` modules into a `.pyc`, generates `start.sh`, and delegates signing to `urdev`.
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
 - `usysctl` supervises configured system services and provides a local command-line control interface.
@@ -53,6 +54,7 @@ A failed verification or extraction does not replace the previous complete runti
 | `pkg_mgr/src/` | C implementation of `urpkg`, `urdev`, packaging, verification, extraction, and app launch. |
 | `pkg_mgr/include/` | Shared package-manager definitions and public internal interfaces. |
 | `pkg_mgr/tests/` | Certificate, extraction-limit, and staged end-to-end tests. |
+| `pyapp/` | C-only PyApp compiler, build rules, and the SQLite3/ctypes example. |
 | `init/src/` | Uinit boot, unit parsing, mounts, process execution, and supervision. |
 | `init/include/` | Uinit public internal definitions and paths. |
 | `init/tests/` | Uinit parser, staged boot, identity, mount, and PID 1 tests. |
@@ -70,8 +72,9 @@ A failed verification or extraction does not replace the previous complete runti
 Urados is written in C11. Install the platform-specific development packages described in [`docs/BUILD.md`](docs/BUILD.md), then choose a build:
 
 ```sh
-make -j2              # package manager, Uinit, and usysctl
+make -j2              # package manager, Uinit, usysctl, sys-fw-manager, and pyappc
 make pkg_mgr -j2      # urpkg and urdev only
+make pyapp            # C-only PyApp compiler
 make uinit -j2        # Uinit only
 make usysctl -j2      # usysctl service supervisor and client only
 ```
@@ -80,6 +83,7 @@ The resulting binaries are placed in:
 
 - `pkg_mgr/build/urpkg` — device package manager
 - `pkg_mgr/build/urdev` — developer and publisher tool
+- `pyapp/build/pyappc` — C-only Python application compiler
 - `init/build/uinit` — init system
 - `usysctl/build/usysctl` — service supervisor and control client (built from `usysctl/`)
 
@@ -158,8 +162,8 @@ The main boundaries are:
 
 - **Package authenticity:** certificate chain validation, code-signing EKU and key usage checks, publisher signature verification, and SHA-256 metadata verification for every package file.
 - **Trusted storage:** installed archives live at `/data/app_progs/<name>.zip`, owned by `root:root` with mode `0600`; per-app locks serialize installation and start operations.
-- **Filesystem isolation:** each app has a distinct Unix UID but uses the shared `users` primary group. App-owned `0700` data homes and app-UID-owned `0570` runtime trees (GID 0) prevent other apps from accessing either by default.
-- **Process confinement:** the app process runs with exactly its own UID and the `users` group, cannot regain root, and has `no_new_privs` set so setuid binaries cannot raise its privilege.
+- **Filesystem isolation:** each app has a distinct Unix UID and a dedicated primary group named after the app. App-owned `0700` data homes and app-UID-owned `0570` runtime trees (GID 0) prevent other apps from accessing either by default.
+- **Process confinement:** the app process runs with exactly its own UID and dedicated primary group, cannot regain root, and has `no_new_privs` set so setuid binaries cannot raise its privilege.
 - **Name safety:** app names are limited to `[a-z_][a-z0-9_-]*`, so they cannot contain path separators, dots, or other characters unsafe in a file name.
 
 Known limits: because the app UID owns its runtime tree and data home, it can change their permissions or modify its own runtime after launch. Every successful `start` verifies and freshly extracts the trusted package before execution, but the tree is not immutable to its owner. An app can also execute programs from its data home unless the filesystem is separately mounted `noexec`, and interpreted scripts remain unrestricted. See [`docs/APP-SANDBOX.md`](docs/APP-SANDBOX.md) for the permission model and its limits.
