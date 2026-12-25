@@ -7,7 +7,7 @@ The creators of Urados also offer selected parts of the operating system as open
 It provides three system components and four primary binaries:
 
 - `urdev` creates an app project, validates its manifest, generates signing material or a CSR, and builds a signed package.
-- `pyappc` is a C-only Python 3 application compiler: it compiles `py/` modules into a `.pyz` zipapp of `.pyc` files, bundles `lib/`, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
+- `pyappc` is a C-only Python 3 application compiler: it packs `py/` modules into a `.pyz` zipapp of `.py` source files, bundles `lib/`, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
 - `usysctl` supervises configured system services and provides a local command-line control interface.

@@ -2,9 +2,11 @@
  * pyappc - production Python application compiler for Urados.
  *
  * The compiler itself is C.  A small, deterministic Python helper is invoked
- * through the selected Python runtime to compile source files into executable
- * zipapps containing compressed .pyc files.  The package payload contains
- * lib/ and the generated .pyz files; no shell launcher is generated.
+ * through the selected Python runtime to assemble source files into executable
+ * zipapps containing compressed .py files.  No .pyc bytecode is generated, so
+ * the archive is independent of the device Python's magic number and version.
+ * The package payload contains lib/ and the generated .pyz files; no shell
+ * launcher is generated.
  *
  * Build configuration (default: <source-dir>/Appconfig; pyapp.conf is a
  * compatibility fallback):
@@ -15,9 +17,9 @@
  *   Helpers.pyz=src/helpers/<files>
  *
  * A selected directory/glob must contain __main__.py or main.py.  The latter
- * is stored as __main__.pyc.  Other .py files retain their relative names as
- * .pyc files. Includes are processed depth-first in declaration order and
- * relative to the Appconfig that contains them.
+ * is stored as __main__.py.  Other .py files retain their relative names.
+ * Includes are processed depth-first in declaration order and relative to the
+ * Appconfig that contains them.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -156,7 +158,7 @@ static void write_manifest(const char *path, const char *name, const char *versi
 }
 
 static const char *builder_script =
-"import glob, os, py_compile, sys, tempfile, zipfile\n"
+"import glob, os, sys, tempfile, zipfile\n"
 "src, conf, outdir, runtime, entryfile = sys.argv[1:6]\n"
 "rules=[]\n"
 "def load_config(path, stack=()):\n"
@@ -199,7 +201,7 @@ static const char *builder_script =
 "  if not os.path.isdir(base): base=os.path.dirname(base)\n"
 "  for p in files:\n"
 "    rel=os.path.relpath(p, base).replace(os.sep,'/')\n"
-"    arc='__app_main__.pyc' if p == chosen else rel[:-3]+'.pyc'\n"
+"    arc='__app_main__.py' if p == chosen else rel\n"
 "    if arc in entries: raise SystemExit(f'{name}: duplicate archive entry {arc}')\n"
 "    entries[arc]=p\n"
 "  bootstrap=os.path.join(outdir,'.pyappc-main.py')\n"
@@ -212,11 +214,8 @@ static const char *builder_script =
 "  fd,tmp=tempfile.mkstemp(suffix='.pyz', dir=outdir); os.close(fd)\n"
 "  try:\n"
 "    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:\n"
-"      for arc in sorted(entries):\n"
-"        p=entries[arc]; c=tmp+'.pyc'; py_compile.compile(p,cfile=c,doraise=True)\n"
-"        z.write(c,arc); os.unlink(c)\n"
-"      c=tmp+'.bootstrap.pyc'; py_compile.compile(bootstrap,cfile=c,doraise=True)\n"
-"      z.write(c,'__main__.pyc'); os.unlink(c)\n"
+"      for arc in sorted(entries): z.write(entries[arc],arc)\n"
+"      z.write(bootstrap,'__main__.py')\n"
 "    with open(tmp,'rb') as f: data=f.read()\n"
 "    with open(dst,'wb') as f: f.write(('#!'+runtime+'\\n').encode()); f.write(data)\n"
 "    os.chmod(dst,0o755); os.unlink(tmp); os.unlink(bootstrap)\n"

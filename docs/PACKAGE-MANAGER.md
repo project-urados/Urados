@@ -4,7 +4,7 @@ The package-manager component is in `pkg_mgr/` and produces two binaries:
 
 - `urdev` runs on a publisher or developer workstation. It creates projects, validates manifests, creates keys and CSRs, and signs packages.
 - `urpkg` runs with administrator privileges on a device. It verifies, installs, and starts signed packages.
-- `pyappc` is a C-only build-system compiler for Python 3 applications. It compiles the application modules into a bundled `.pyc`, generates the launcher, and invokes `urdev pack` for signing.
+- `pyappc` is a C-only build-system compiler for Python 3 applications. It packs the application modules as source into a `.pyz` zipapp and invokes `urdev pack` for signing.
 
 The package format is an APK/JAR-style ZIP with SHA-256 metadata. See [X.509 package signing](CODE-SIGNING.md) for certificate policy and CA operations.
 
@@ -117,8 +117,9 @@ as a compatibility fallback), for example
 with `include=path/to/other.appconfig`; includes are resolved relative to the
 file containing the directive and processed depth-first in declaration order.
 Include cycles are rejected. Each `.pyz` rule creates a compressed executable zipapp
-containing compiled `.pyc` files; `__main__.py` or `main.py` is used as the
-archive entry point. The source tree's `lib/` directory is copied beside the
+containing the `.py` source files; `__main__.py` or `main.py` is used as the
+archive entry point. No `.pyc` bytecode is shipped, so the package does not
+depend on the device Python's magic number or version. The source tree's `lib/` directory is copied beside the
 archives in the package payload, and is made available to the archive at
 runtime. The first `.pyz` rule is the package entry, with a manifest entry such
 as `apps/TestFile.pyz`. No `start.sh` or Python source files are generated.
@@ -148,8 +149,8 @@ executes it after dropping to the app account; missing or unusable paths fail at
 the actual `execve`. Ownership and mode are not inspected because the Urados
 root filesystem is protected by dm-verity. A `#!` line inside the `.pyz` is publisher
 data and is never used to pick an interpreter. `urdev check` and `urdev pack`
-reject a `.pyz` entry that is not a Python zipapp with a `__main__.pyc` or
-`__main__.py` entry point. The `--runtime-python` option of `pyappc` only writes
+reject a `.pyz` entry that is not a Python zipapp with a `__main__.py` (or
+legacy `__main__.pyc`) entry point. The `--runtime-python` option of `pyappc` only writes
 a `#!` line into the `.pyz`, which `urpkg` ignores. Use `urpkg --python` to select
 the interpreter. The complete SQLite3/ctypes example is in
 `pyapp/examples/sqlite-ctypes/`.

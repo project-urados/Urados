@@ -164,8 +164,8 @@ static int cmp_items(const void *a, const void *b)
 
 /*
  * A .pyz entry must be a Python zipapp: an optional "#!" line followed by a zip
- * archive whose __main__.pyc or __main__.py is the entry point (the layout
- * written by pyappc and by python -m zipapp). The file is opened in memory,
+ * archive whose __main__.py (or legacy __main__.pyc) is the entry point (the
+ * layout written by pyappc and by python -m zipapp). The file is opened in memory,
  * so it is read once and the disk copy is never trusted to change underneath.
  */
 static int check_pyz(const char *path, char *err, size_t errlen)
@@ -201,8 +201,8 @@ static int check_pyz(const char *path, char *err, size_t errlen)
         pkg_seterr(err, errlen, "%s is not a Python zipapp", path);
         goto out;
     }
-    if (zip_name_locate(z, "__main__.pyc", 0) < 0 && zip_name_locate(z, "__main__.py", 0) < 0)
-        pkg_seterr(err, errlen, "%s has no __main__.pyc or __main__.py entry point", path);
+    if (zip_name_locate(z, "__main__.py", 0) < 0 && zip_name_locate(z, "__main__.pyc", 0) < 0)
+        pkg_seterr(err, errlen, "%s has no __main__.py or __main__.pyc entry point", path);
     else
         rc = 0;
     zip_close(z);
