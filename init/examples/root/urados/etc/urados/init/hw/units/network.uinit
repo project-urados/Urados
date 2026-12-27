@@ -1,0 +1,4 @@
+# Placeholder network services. They report not-implemented and exit until
+# network management and DNS resolution are implemented.
+optional spawn -- /urados/bin/uinit-netd
+optional spawn -- /urados/bin/uinit-resolved

@@ -42,6 +42,11 @@ CHANNEL=stable
 
 The entry unit is `init.uinit`. A `run` statement can load another unit; relative paths are resolved from the directory of the unit containing the statement.
 
+The tracked example imports `units/network.uinit`, which optionally spawns the
+`uinit-netd` and `uinit-resolved` skeletons. They currently print a
+not-implemented message and exit; this example does not provide connectivity
+or DNS resolution. See [the network skeleton guide](NETWORK.md).
+
 ## Unit syntax
 
 A unit is line-oriented. Blank lines and comments beginning with `#` are ignored.

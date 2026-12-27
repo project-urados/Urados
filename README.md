@@ -4,12 +4,13 @@ Urados is a full operating system built around a secure, native Linux applicatio
 
 The creators of Urados also offer selected parts of the operating system as open-source software under the name **Urados Open Source Software (UOSS)**. UOSS lets you integrate useful Urados components—such as package management, signing, application sandboxing, policy, and supporting system utilities—into another operating system or existing product without adopting the entire Urados OS. The availability and license of each component are defined by the component’s source repository and license.
 
-It provides three system components and four primary binaries:
+It provides system components and utilities, including this initial network-stack skeleton:
 
 - `urdev` creates an app project, validates its manifest, generates signing material or a CSR, and builds a signed package.
 - `pyappc` is a C-only Python 3 application compiler: it packs `py/` modules into a `.pyz` zipapp of `.py` source files, bundles `lib/`, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
+- `uinit-netd` and `uinit-resolved` are placeholders for network management and DNS resolution. Neither currently configures networking or resolves names; see [`docs/NETWORK.md`](docs/NETWORK.md).
 - `usysctl` supervises configured system services and provides a local command-line control interface.
 
 A separate system-app class exists for administrator-approved components. System apps use a separate trust root and broader system command PATH, and run under a dedicated non-root account with their private group plus supplementary GID 0. This grants only ordinary root-group file permissions—not root's permission bypass—and the system app's own runtime tree remains root-owned and read/execute-only. They must be installed with `urpkg install --system`. See [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
@@ -61,22 +62,25 @@ A failed verification or extraction does not replace the previous complete runti
 | `init/examples/` | Example identity file and unit tree for `make -C init check-example`. |
 | `ipc/setup-ipc-user.sh` | Creates the optional group-owned IPC runtime directory. |
 | `usysctl/` | Independent XML-configured service supervisor and control client. |
+| `network/` | C skeleton executables for the planned Uinit network manager and DNS resolver. |
 | `docs/APP-SANDBOX.md` | Detailed filesystem, permission, process, and migration model. |
 | `docs/CODE-SIGNING.md` | Publisher, CA operator, and device administrator signing workflow. |
 | `docs/BUILD.md` | Dependencies, build modes, tests, installation, and static Uinit linking. |
 | `docs/PACKAGE-MANAGER.md` | `urdev` and `urpkg` workflow, commands, package format, and trust setup. |
 | `docs/UINIT.md` | Uinit boot layout, unit syntax, options, tests, and integration checklist. |
+| `docs/NETWORK.md` | Network daemon skeleton scope, build, and Uinit integration example. |
 
 ## Build requirements
 
 Urados is written in C11. Install the platform-specific development packages described in [`docs/BUILD.md`](docs/BUILD.md), then choose a build:
 
 ```sh
-make -j2              # package manager, Uinit, usysctl, sys-fw-manager, and pyappc
+make -j2              # all components and utilities
 make pkg_mgr -j2      # urpkg and urdev only
 make pyapp            # C-only PyApp compiler
 make uinit -j2        # Uinit only
 make usysctl -j2      # usysctl service supervisor and client only
+make network          # uinit-netd and uinit-resolved skeletons only
 ```
 
 The resulting binaries are placed in:
@@ -86,6 +90,8 @@ The resulting binaries are placed in:
 - `pyapp/build/pyappc` — C-only Python application compiler
 - `init/build/uinit` — init system
 - `usysctl/build/usysctl` — service supervisor and control client (built from `usysctl/`)
+- `network/build/uinit-netd` — network-manager placeholder
+- `network/build/uinit-resolved` — DNS-resolver placeholder
 
 To statically link one `pkg-config` library and its dependencies into Uinit only:
 

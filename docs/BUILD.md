@@ -1,9 +1,10 @@
 # Building Urados
 
-The root build covers two independently buildable native C components:
+The root build covers independently buildable native C components:
 
 - **Package manager (`pkg_mgr/`)** — builds `urpkg` and `urdev`.
 - **Uinit (`init/`)** — builds the `uinit` init system.
+- **Network stack (`network/`)** — builds placeholder `uinit-netd` and `uinit-resolved` executables; neither implements networking yet.
 
 The repository also contains an independent service-management component:
 
@@ -30,6 +31,9 @@ Uinit additionally requires the util-linux `libblkid` development package (`blki
 
 `usysctl` requires the libxml2 development package (`libxml-2.0`). Its
 component Makefile is invoked by the root `make` targets.
+
+The network skeleton uses only the C standard library and has no external
+dependencies.
 
 ### Debian or Ubuntu
 
@@ -92,6 +96,9 @@ make uinit -j2
 
 # Build only usysctl.
 make usysctl -j2
+
+# Build only the network skeleton commands.
+make network -j2
 ```
 
 The output files are:
@@ -101,7 +108,8 @@ The output files are:
 | `make pkg_mgr` | `pkg_mgr/build/urpkg`, `pkg_mgr/build/urdev` |
 | `make uinit` | `init/build/uinit` |
 | `make usysctl` | `usysctl/build/usysctl` |
-| `make` | all four binaries |
+| `make network` | `network/build/uinit-netd`, `network/build/uinit-resolved` |
+| `make` | all component binaries |
 
 The same commands can be run inside `pkg_mgr/` or `init/` when working on one
 component directly. The `usysctl` component can also be built directly with
@@ -143,6 +151,10 @@ under `pkg_mgr/build/test/root`; it does not intentionally modify the host's
 `/data` tree or account database. The `usysctl` suite uses private configuration
 and socket paths.
 
+The network skeleton smoke tests are included in `make test`; they check the
+placeholder CLI and its explicit not-implemented exit status. Run them alone
+with `make -C network test`.
+
 ### Uinit
 
 ```sh
@@ -174,7 +186,8 @@ Override the destination when packaging a filesystem image:
 make install DESTDIR="$PWD/stage" PREFIX=/urados
 ```
 
-This creates `stage/urados/bin/urpkg` and `stage/urados/bin/urdev`.
+This creates `stage/urados/bin/urpkg`, `urdev`, `uinit-netd`, and
+`uinit-resolved`, along with the other installable utilities.
 
 Uinit is a boot component and does not have a generic `make install` destination. Install it into the target image's intended PID 1 location as part of the image or initramfs integration, preserving the target system's ownership, mode, and boot configuration.
 
@@ -184,6 +197,6 @@ Uinit is a boot component and does not have a generic `make install` destination
 make clean
 ```
 
-This removes `pkg_mgr/build/`, `init/build/`, and `usysctl/build/`. To clean one
-component only, use `make -C pkg_mgr clean`, `make -C init clean`, or
-`make -C usysctl clean`.
+This removes all component build directories. To clean one component only, use
+`make -C pkg_mgr clean`, `make -C init clean`, `make -C usysctl clean`, or
+`make -C network clean`.

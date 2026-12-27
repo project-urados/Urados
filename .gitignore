@@ -8,6 +8,7 @@ pyapp/build/
 init/build/
 usysctl/build/
 sys-fw-manager/build/
+network/build/
 
 # SELinux policy build output
 selinux/build/
