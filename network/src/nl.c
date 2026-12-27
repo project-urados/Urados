@@ -57,7 +57,9 @@ static int put_attr(struct nl_req *r, unsigned short type, const void *data,
 
 	if (off + RTA_ALIGN(need) > sizeof(*r))
 		return -EMSGSIZE;
-	unsigned char *base = (unsigned char *)&r->nh;
+	/* Derive the base from the whole request object, not the nh member:
+	 * newer GCC diagnoses writes past the member as stringop-overflow. */
+	unsigned char *base = (unsigned char *)r;
 
 	rta = (struct rtattr *)(base + off);
 	rta->rta_type = type;
