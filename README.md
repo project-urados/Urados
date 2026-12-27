@@ -10,7 +10,7 @@ It provides system components and utilities, including the initial network stack
 - `pyappc` is a C-only Python 3 application compiler: it packs `py/` modules into a `.pyz` zipapp of `.py` source files, bundles `lib/`, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
-- `uinit-netd` configures one wired Ethernet link over IPv4 (DHCP or static) and publishes its DNS servers. `uinit-resolved` is a loopback DNS forwarder for those servers. See [`docs/NETWORK.md`](docs/NETWORK.md).
+- `uinit-netd` configures one wired Ethernet link dual-stack (IPv4 via DHCP or static, IPv6 via SLAAC or static) and publishes its DNS servers. `uinit-resolved` is a loopback DNS forwarder for those servers. See [`docs/NETWORK.md`](docs/NETWORK.md).
 - `usysctl` supervises configured system services and provides a local command-line control interface.
 
 A separate system-app class exists for administrator-approved components. System apps use a separate trust root and broader system command PATH, and run under a dedicated non-root account with their private group plus supplementary GID 0. This grants only ordinary root-group file permissions—not root's permission bypass—and the system app's own runtime tree remains root-owned and read/execute-only. They must be installed with `urpkg install --system`. See [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
@@ -62,7 +62,7 @@ A failed verification or extraction does not replace the previous complete runti
 | `init/examples/` | Example identity file and unit tree for `make -C init check-example`. |
 | `ipc/setup-ipc-user.sh` | Creates the optional group-owned IPC runtime directory. |
 | `usysctl/` | Independent XML-configured service supervisor and control client. |
-| `network/` | C sources for `uinit-netd` (link and IPv4 manager) and `uinit-resolved` (DNS forwarder). |
+| `network/` | C sources for `uinit-netd` (link and dual-stack manager) and `uinit-resolved` (DNS forwarder). |
 | `docs/APP-SANDBOX.md` | Detailed filesystem, permission, process, and migration model. |
 | `docs/CODE-SIGNING.md` | Publisher, CA operator, and device administrator signing workflow. |
 | `docs/BUILD.md` | Dependencies, build modes, tests, installation, and static Uinit linking. |

@@ -5,8 +5,14 @@ network namespace; it never touches host interfaces.
 It serves:
   * DHCPv4 on IFACE (DISCOVER->OFFER, REQUEST->ACK, renewals)
   * DNS on SERVER_IP:53 (echoes each query back as a successful response)
+  * IPv6 Router Advertisements on IFACE (SLAAC prefix + RDNSS), sent in
+    reply to Router Solicitations and periodically thereafter
 
 Usage: fake_net_peer.py IFACE SERVER_IP LEASE_SECONDS LOGFILE
+
+The peer's IPv6 router address and prefix are derived from its link-local
+address on IFACE: prefix 2001:db8:1::/64, RDNSS 2001:db8:1::53, and the
+router itself at the interface's link-local address.
 """
 import select
 import socket
@@ -19,6 +25,13 @@ CLIENT_IP = "10.99.0.50"
 NETMASK = "255.255.255.0"
 MAGIC = b"\x63\x82\x53\x63"
 SO_BINDTODEVICE = 25
+ETH_P_IPV6 = 0x86DD
+ETH_P_IP = 0x0800
+
+PREFIX = bytes.fromhex("20010db8000100000000000000000000")  # 2001:db8:1::
+RDNSS = bytes.fromhex("20010db8000100000000000000000053")   # 2001:db8:1::53
+ROUTER_LIFETIME = 1800
+PREFERRED_LIFETIME = 3600
 
 log = open(LOGPATH, "a", buffering=1)
 
@@ -107,6 +120,99 @@ def serve_dns(sock):
     sock.sendto(bytes(resp), peer)
 
 
+def checksum(data):
+    if len(data) % 2:
+        data += b"\0"
+    total = 0
+    for i in range(0, len(data), 2):
+        total += (data[i] << 8) | data[i + 1]
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+def link_local(iface):
+    import subprocess
+    out = subprocess.check_output(
+        ["ip", "-6", "addr", "show", "dev", iface], text=True)
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("inet6 fe80:"):
+            return line.split()[1].split("/")[0]
+    raise RuntimeError(f"no link-local address on {iface}")
+
+
+def build_ra(router_ip):
+    # ICMPv6 Router Advertisement: type 134, hop limit 64, router lifetime,
+    # one autonomous prefix option and one RDNSS option.
+    body = bytearray()
+    body += bytes([134, 0, 0, 0])                  # type, code, checksum
+    body += bytes([64, 0])                         # hop limit, flags
+    body += struct.pack("!H", ROUTER_LIFETIME)
+    body += struct.pack("!I", 0)                   # reachable time
+    body += struct.pack("!I", 0)                   # retrans timer
+    # Prefix Information: type 3, length 4, /64, flags A|L, lifetimes, prefix.
+    # RFC 4861 order is prefix length, then flags.
+    body += bytes([3, 4, 64, 0xC0])
+    body += struct.pack("!I", 86400)               # valid lifetime
+    body += struct.pack("!I", PREFERRED_LIFETIME)  # preferred lifetime
+    body += bytes(4)                               # reserved
+    body += PREFIX
+    # RDNSS: type 25, length 3, lifetime, server.
+    # RFC 8106 layout: type, length, reserved(2), lifetime, addresses.
+    body += bytes([25, 3]) + bytes(2) + struct.pack("!I", 3600) + RDNSS
+
+    src = socket.inet_pton(socket.AF_INET6, router_ip)
+    dst = socket.inet_pton(socket.AF_INET6, "ff02::1")
+    pseudo = src + dst + struct.pack("!I", len(body)) + bytes(3) + bytes([58])
+    csum = checksum(pseudo + bytes(body))
+    body[2:4] = struct.pack("!H", csum)
+
+    ip6 = bytearray(40)
+    ip6[0] = 0x60                                  # version 6
+    ip6[4:6] = struct.pack("!H", len(body))        # payload length
+    ip6[6] = 58                                    # next header ICMPv6
+    ip6[7] = 255                                   # hop limit
+    ip6[8:24] = src
+    ip6[24:40] = dst
+    eth = bytearray(14)
+    eth[0:6] = bytes.fromhex("333300000001")       # ff02::1 multicast MAC
+    eth[6:12] = bytes(6)                           # filled with iface MAC below
+    eth[12:14] = struct.pack("!H", ETH_P_IPV6)
+    return bytes(eth), bytes(ip6), bytes(body)
+
+
+def iface_mac(iface):
+    # /sys may be absent inside the test namespace; ask the kernel instead.
+    import array
+    import fcntl
+    buf = array.array("B", bytes(40))
+    struct.pack_into("16s", buf, 0, iface.encode()[:15])
+    fcntl.ioctl(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0x8927, buf, True)
+    return bytes(buf[18:24])
+
+
+def serve_ra(sock, router_ip):
+    frame = sock.recv(2048)
+    if len(frame) < 14 + 40 + 1:
+        return
+    if struct.unpack("!H", frame[12:14])[0] != ETH_P_IPV6:
+        return
+    ip6 = frame[14:54]
+    if ip6[6] != 58 or frame[54] != 133:           # ICMPv6 Router Solicitation
+        return
+    note("RA solicited; sending advertisement")
+    send_ra(sock, router_ip)
+
+
+def send_ra(sock, router_ip):
+    eth, ip6, body = build_ra(router_ip)
+    eth = bytearray(eth)
+    eth[6:12] = iface_mac(IFACE)
+    sock.send(eth + ip6 + body)
+    note("RA sent")
+
+
 def main():
     dhcp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     dhcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -117,18 +223,34 @@ def main():
     dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     dns.bind((SERVER_IP, 53))
 
+    router_ip = link_local(IFACE)
+    pkt = socket.socket(socket.AF_PACKET, socket.SOCK_RAW,
+                        socket.htons(ETH_P_IPV6))
+    pkt.bind((IFACE, ETH_P_IPV6))
+    pkt.setblocking(False)
+
     note("peer ready")
+    last_ra = 0.0
     while True:
-        ready, _, _ = select.select([dhcp, dns], [], [], 0.5)
+        ready, _, _ = select.select([dhcp, dns, pkt], [], [], 0.5)
         for s in ready:
             try:
                 if s is dhcp:
                     serve_dhcp(dhcp)
-                else:
+                elif s is dns:
                     serve_dns(dns)
-            except OSError as exc:
+                else:
+                    serve_ra(pkt, router_ip)
+            except Exception as exc:
                 # Keep serving: a transient send error must not end the peer.
                 note(f"peer error: {exc!r}")
+        now = time.monotonic()
+        if now - last_ra >= 10:
+            try:
+                send_ra(pkt, router_ip)
+            except Exception as exc:
+                note(f"peer error: {exc!r}")
+            last_ra = now
 
 
 if __name__ == "__main__":

@@ -1,20 +1,25 @@
 /*
- * uinit-netd - Urados network manager (IPv4, wired Ethernet only).
+ * uinit-netd - Urados network manager (IPv4 + IPv6, wired Ethernet only).
  *
  * Lifecycle, run in the foreground so Uinit can supervise it:
  *
- *   1. Read netd.conf (optional; defaults to DHCP on an auto-selected link).
+ *   1. Read netd.conf (optional; defaults to DHCPv4 + SLAAC on an
+ *      auto-selected link).
  *   2. Pick the link: the configured name, or the first non-loopback Ethernet
  *      link with a MAC address when set to "auto".
- *   3. Wait for carrier, bring the link up, and obtain IPv4 configuration
- *      from static settings or a DHCPv4 lease.
- *   4. Install the address and default route, and publish the upstream DNS
- *      servers to run/network/upstream-dns.conf for uinit-resolved.
- *   5. Renew DHCP leases at T1. Lost carrier or a lapsed lease withdraws the
- *      configuration and returns to step 3.
+ *   3. Wait for carrier, bring the link up, and obtain configuration:
+ *      IPv4 from static settings or a DHCPv4 lease; IPv6 from static
+ *      settings or SLAAC Router Advertisements (see ipv6.c), according to
+ *      the ipv6= setting. DHCPv4 replies are received on an AF_PACKET
+ *      socket, so strict reverse-path filtering cannot drop them before
+ *      the link has an address (see dhcp.c).
+ *   4. Install the addresses and default routes, and publish the upstream
+ *      DNS servers to run/network/upstream-dns.conf for uinit-resolved.
+ *   5. Renew DHCPv4 leases at T1 and track RA lifetimes. Lost carrier or a
+ *      lapsed lease withdraws the configuration and returns to step 3.
  *   6. On SIGTERM/SIGINT, withdraw the configuration and exit 0.
  *
- * Wireless, IPv6, and resolv.conf updates are out of scope.
+ * Wireless and resolv.conf updates are out of scope.
  */
 #include "uinit-net.h"
 
@@ -28,10 +33,11 @@
 #include <string.h>
 #include <unistd.h>
 
-#define NETD_VERSION        "0.2.0"
+#define NETD_VERSION        "0.3.0"
 #define NETD_MAX_LINKS      32
 #define NETD_RETRY_MS       5000
 #define NETD_TICK_MS        1000
+#define NETD_RA_POLL_MS     1000
 
 enum netd_state {
 	NETD_WAIT_LINK = 0,
@@ -51,7 +57,10 @@ struct netd {
 	/* Current link and applied configuration. */
 	struct unet_link link;
 	int have_link;
-	struct unet_netcfg net;
+	struct unet_netcfg net;		/* last applied configuration */
+	struct unet_netcfg dhcp_net;	/* IPv4 part from DHCP/static */
+	struct unet_v6cfg v6;		/* current SLAAC configuration */
+	struct unet_ra *ra;
 	int64_t renew_at_ms;	/* DHCP: when to renew (T1) */
 	int64_t expire_ms;	/* DHCP: when the lease lapses */
 	int64_t retry_at_ms;	/* earliest next acquisition/renewal attempt */
@@ -77,13 +86,28 @@ static int load_config(struct netd *d, char *err, size_t errlen)
 	return unet_config_load(path, &d->cfg, err, errlen);
 }
 
+static const char *ipv6_mode_name(enum unet_ipv6_mode m)
+{
+	switch (m) {
+	case UNET_IPV6_OFF:
+		return "off";
+	case UNET_IPV6_SLAAC:
+		return "slaac";
+	case UNET_IPV6_STATIC:
+		return "static";
+	default:
+		return "auto";
+	}
+}
+
 static void print_config(const struct unet_config *c)
 {
-	char a[INET_ADDRSTRLEN], g[INET_ADDRSTRLEN], buf[INET_ADDRSTRLEN];
+	char a[INET_ADDRSTRLEN], g[INET_ADDRSTRLEN], buf[INET6_ADDRSTRLEN + IFNAMSIZ + 2];
 	int i;
 
 	printf("interface: %s\n", c->ifname);
 	printf("method: %s\n", c->method == UNET_METHOD_DHCP ? "dhcp" : "static");
+	printf("ipv6: %s\n", ipv6_mode_name(c->ipv6));
 	if (c->has_address) {
 		inet_ntop(AF_INET, &c->address, a, sizeof(a));
 		printf("address: %s/%d\n", a, c->prefixlen);
@@ -92,8 +116,16 @@ static void print_config(const struct unet_config *c)
 		inet_ntop(AF_INET, &c->gateway, g, sizeof(g));
 		printf("gateway: %s\n", g);
 	}
+	if (c->has_address6) {
+		inet_ntop(AF_INET6, &c->address6, a, sizeof(a));
+		printf("address6: %s/%d\n", a, c->prefixlen6);
+	}
+	if (c->has_gateway6) {
+		inet_ntop(AF_INET6, &c->gateway6, g, sizeof(g));
+		printf("gateway6: %s\n", g);
+	}
 	for (i = 0; i < c->ndns; i++) {
-		inet_ntop(AF_INET, &c->dns[i], buf, sizeof(buf));
+		unet_addr_to_str(&c->dns[i], buf, sizeof(buf));
 		printf("dns: %s\n", buf);
 	}
 	printf("dhcp_timeout: %u\n", c->dhcp_timeout);
@@ -155,6 +187,26 @@ static int carrier_up(const struct unet_link *l)
 	return (l->flags & IFF_LOWER_UP) != 0;
 }
 
+/* Whether IPv6 comes from SLAAC under the current configuration. */
+static int ipv6_wants_slaac(const struct netd *d)
+{
+	if (d->cfg.ipv6 == UNET_IPV6_OFF || d->cfg.ipv6 == UNET_IPV6_STATIC)
+		return 0;
+	if (d->cfg.ipv6 == UNET_IPV6_SLAAC)
+		return 1;
+	/* AUTO: SLAAC with DHCP; with static IPv4 only when no static IPv6
+	 * address was given (address6 promotes AUTO to static). */
+	return d->cfg.method == UNET_METHOD_DHCP || !d->cfg.has_address6;
+}
+
+static int ipv6_wants_static(const struct netd *d)
+{
+	if (d->cfg.ipv6 == UNET_IPV6_STATIC)
+		return 1;
+	return d->cfg.ipv6 == UNET_IPV6_AUTO && d->cfg.method == UNET_METHOD_STATIC &&
+	       d->cfg.has_address6;
+}
+
 static void write_upstream(struct netd *d)
 {
 	char text[UNET_CONF_MAX];
@@ -163,9 +215,9 @@ static void write_upstream(struct netd *d)
 
 	text[0] = '\0';
 	for (i = 0; i < d->net.ndns; i++) {
-		char a[INET_ADDRSTRLEN];
+		char a[INET6_ADDRSTRLEN + IFNAMSIZ + 2];
 
-		inet_ntop(AF_INET, &d->net.dns[i], a, sizeof(a));
+		unet_addr_to_str(&d->net.dns[i], a, sizeof(a));
 		off += (size_t)snprintf(text + off, sizeof(text) - off,
 					"nameserver %s\n", a);
 	}
@@ -173,49 +225,105 @@ static void write_upstream(struct netd *d)
 		unet_log("warning: cannot write %s", d->upstream_path);
 }
 
-/* Withdraws published DNS and removes the address and default route. */
+/*
+ * Withdraws published DNS and removes the addresses and default routes
+ * this daemon installed. Only the managed IPv6 address is deleted (a
+ * flush would also remove the kernel's link-local address).
+ */
 static void withdraw(struct netd *d)
 {
-	int had_config = d->net.address.s_addr != 0;
+	int had_config = d->net.has_address || d->net.has_address6;
 
 	if (!d->have_link)
 		return;
 	unet_remove_file(d->upstream_path);
 	unet_nl_route_default4_del(d->nl, d->link.index);
+	unet_nl_route_default6_del(d->nl, d->link.index);
 	unet_nl_addr_flush4(d->nl, d->link.index);
+	if (d->net.has_address6)
+		unet_nl_addr_del6(d->nl, d->link.index, &d->net.address6,
+				  d->net.prefixlen6);
 	if (had_config)
 		unet_log("configuration withdrawn from %s", d->link.name);
 	memset(&d->net, 0, sizeof(d->net));
 }
 
+/* Builds the combined configuration to apply from the IPv4 part and the
+ * current IPv6 part (static or SLAAC). */
+static void compose_netcfg(struct netd *d, struct unet_netcfg *out)
+{
+	int i;
+
+	*out = d->dhcp_net;
+	if (ipv6_wants_static(d)) {
+		out->has_address6 = d->cfg.has_address6;
+		out->address6 = d->cfg.address6;
+		out->prefixlen6 = d->cfg.prefixlen6;
+		out->has_gateway6 = d->cfg.has_gateway6;
+		out->gateway6 = d->cfg.gateway6;
+	} else if (ipv6_wants_slaac(d)) {
+		out->has_address6 = d->v6.has_address;
+		out->address6 = d->v6.address;
+		out->prefixlen6 = d->v6.prefixlen;
+		out->has_gateway6 = d->v6.has_gateway;
+		out->gateway6 = d->v6.gateway;
+		for (i = 0; i < d->v6.ndns && out->ndns < UNET_MAX_DNS; i++)
+			out->dns[out->ndns++] = d->v6.dns[i];
+	}
+}
+
 /* Installs `cfg` on the current link and publishes DNS. */
 static int apply(struct netd *d, const struct unet_netcfg *cfg)
 {
-	char a[INET_ADDRSTRLEN], g[INET_ADDRSTRLEN];
+	char a[INET6_ADDRSTRLEN], g[INET6_ADDRSTRLEN];
 	int r;
 
 	withdraw(d);
 	if ((r = unet_nl_link_up(d->nl, d->link.index)) < 0)
 		goto fail;
-	if ((r = unet_nl_addr_add4(d->nl, d->link.index, cfg->address,
+	if (cfg->has_address &&
+	    (r = unet_nl_addr_add4(d->nl, d->link.index, cfg->address,
 				   cfg->prefixlen)) < 0)
+		goto fail;
+	if (cfg->has_address6 &&
+	    (r = unet_nl_addr_add6(d->nl, d->link.index, &cfg->address6,
+				   cfg->prefixlen6)) < 0)
 		goto fail;
 	if (cfg->has_gateway &&
 	    (r = unet_nl_route_default4(d->nl, d->link.index, 1, cfg->gateway,
+					cfg->proto)) < 0)
+		goto fail;
+	if (cfg->has_gateway6 &&
+	    (r = unet_nl_route_default6(d->nl, d->link.index, 1, &cfg->gateway6,
 					cfg->proto)) < 0)
 		goto fail;
 
 	d->net = *cfg;
 	write_upstream(d);
 
-	inet_ntop(AF_INET, &cfg->address, a, sizeof(a));
-	if (cfg->has_gateway) {
-		inet_ntop(AF_INET, &cfg->gateway, g, sizeof(g));
-		unet_log("%s: %s/%d via %s, %d DNS server(s)", d->link.name, a,
-			 cfg->prefixlen, g, cfg->ndns);
+	if (cfg->has_address) {
+		inet_ntop(AF_INET, &cfg->address, a, sizeof(a));
+		if (cfg->has_gateway) {
+			inet_ntop(AF_INET, &cfg->gateway, g, sizeof(g));
+			unet_log("%s: %s/%d via %s, %d DNS server(s)", d->link.name,
+				 a, cfg->prefixlen, g, cfg->ndns);
+		} else {
+			unet_log("%s: %s/%d (no gateway), %d DNS server(s)",
+				 d->link.name, a, cfg->prefixlen, cfg->ndns);
+		}
 	} else {
-		unet_log("%s: %s/%d (no gateway), %d DNS server(s)", d->link.name,
-			 a, cfg->prefixlen, cfg->ndns);
+		unet_log("%s: IPv4 none, %d DNS server(s)", d->link.name, cfg->ndns);
+	}
+	if (cfg->has_address6) {
+		inet_ntop(AF_INET6, &cfg->address6, a, sizeof(a));
+		if (cfg->has_gateway6) {
+			inet_ntop(AF_INET6, &cfg->gateway6, g, sizeof(g));
+			unet_log("%s: %s/%d via %s (IPv6)", d->link.name, a,
+				 cfg->prefixlen6, g);
+		} else {
+			unet_log("%s: %s/%d (IPv6, no gateway)", d->link.name, a,
+				 cfg->prefixlen6);
+		}
 	}
 	return 0;
 
@@ -228,6 +336,7 @@ fail:
 static void static_netcfg(const struct unet_config *c, struct unet_netcfg *out)
 {
 	memset(out, 0, sizeof(*out));
+	out->has_address = c->has_address;
 	out->address = c->address;
 	out->prefixlen = c->prefixlen;
 	out->has_gateway = c->has_gateway;
@@ -250,6 +359,19 @@ static void start_lease_clock(struct netd *d, uint32_t lease_s)
 			 (long long)(lease_s / 2));
 }
 
+static int same_addr4(const struct unet_netcfg *a, const struct unet_netcfg *b)
+{
+	if (a->has_address != b->has_address || a->has_gateway != b->has_gateway)
+		return 0;
+	if (a->has_address &&
+	    (a->address.s_addr != b->address.s_addr ||
+	     a->prefixlen != b->prefixlen))
+		return 0;
+	if (a->has_gateway && a->gateway.s_addr != b->gateway.s_addr)
+		return 0;
+	return 1;
+}
+
 static void do_acquire(struct netd *d)
 {
 	struct unet_netcfg net;
@@ -258,6 +380,8 @@ static void do_acquire(struct netd *d)
 
 	if (d->cfg.method == UNET_METHOD_STATIC) {
 		static_netcfg(&d->cfg, &net);
+		d->dhcp_net = net;
+		compose_netcfg(d, &net);
 		if (apply(d, &net) == 0) {
 			d->state = NETD_BOUND;
 			d->renew_at_ms = d->expire_ms = 0;
@@ -268,14 +392,18 @@ static void do_acquire(struct netd *d)
 	}
 
 	r = unet_dhcp_acquire(&d->link, d->cfg.dhcp_timeout, &net, &lease_s);
-	if (r == 0 && apply(d, &net) == 0) {
-		start_lease_clock(d, lease_s);
-		d->state = NETD_BOUND;
+	if (r == 0) {
+		d->dhcp_net = net;
+		compose_netcfg(d, &net);
+		if (apply(d, &net) == 0) {
+			start_lease_clock(d, lease_s);
+			d->state = NETD_BOUND;
+			return;
+		}
+		d->retry_at_ms = unet_mono_ms() + NETD_RETRY_MS;
 		return;
 	}
-	if (r < 0)
-		unet_log("DHCP on %s failed: %s; retrying", d->link.name,
-			 strerror(-r));
+	unet_log("DHCP on %s failed: %s; retrying", d->link.name, strerror(-r));
 	d->retry_at_ms = unet_mono_ms() + NETD_RETRY_MS;
 }
 
@@ -289,18 +417,20 @@ static void do_renew(struct netd *d)
 	if (d->cfg.method == UNET_METHOD_STATIC || now < d->renew_at_ms)
 		return;
 
-	r = unet_dhcp_renew(&d->link, &d->net, d->cfg.dhcp_timeout, &net,
+	r = unet_dhcp_renew(&d->link, &d->dhcp_net, d->cfg.dhcp_timeout, &net,
 			    &lease_s);
-	if (r == 0 && net.address.s_addr == d->net.address.s_addr) {
-		if (net.has_gateway == d->net.has_gateway &&
-		    (!net.has_gateway ||
-		     net.gateway.s_addr == d->net.gateway.s_addr)) {
-			/* Same address and route: refresh DNS and the lease clock
-			 * without touching the link. */
-			d->net = net;
-			write_upstream(d);
-		} else {
-			/* The route changed: reapply the whole configuration. */
+	if (r == 0 && same_addr4(&net, &d->dhcp_net)) {
+		int dns_changed = net.ndns != d->dhcp_net.ndns;
+		int i;
+
+		for (i = 0; !dns_changed && i < net.ndns; i++)
+			if (net.dns[i].family != d->dhcp_net.dns[i].family ||
+			    memcmp(&net.dns[i].addr.v4,
+				   &d->dhcp_net.dns[i].addr.v4, 4) != 0)
+				dns_changed = 1;
+		d->dhcp_net = net;
+		if (dns_changed) {
+			compose_netcfg(d, &net);
 			if (apply(d, &net) < 0) {
 				d->state = NETD_ACQUIRE;
 				return;
@@ -309,7 +439,7 @@ static void do_renew(struct netd *d)
 		start_lease_clock(d, lease_s);
 		return;
 	}
-	if (r == 0 && net.address.s_addr != d->net.address.s_addr) {
+	if (r == 0) {
 		unet_log("server moved %s to a new address; reconfiguring",
 			 d->link.name);
 		d->state = NETD_ACQUIRE;
@@ -328,6 +458,63 @@ static void do_renew(struct netd *d)
 	d->renew_at_ms = now + NETD_RETRY_MS;
 }
 
+/* Polls RAs while BOUND and reapplies when the SLAAC configuration changes. */
+static void do_slaac_poll(struct netd *d)
+{
+	struct unet_v6cfg v6;
+	struct unet_netcfg net;
+	int changed;
+
+	if (!d->ra)
+		return;
+	changed = unet_ra_poll(d->ra, NETD_RA_POLL_MS, &v6);
+	if (changed < 0) {
+		if (d->verbose)
+			unet_log("RA poll on %s failed: %s", d->link.name,
+				 strerror(-changed));
+		return;
+	}
+	if (!changed)
+		return;
+	d->v6 = v6;
+	if (d->state != NETD_BOUND)
+		return;
+	compose_netcfg(d, &net);
+	if (apply(d, &net) < 0)
+		d->state = NETD_ACQUIRE;
+}
+
+static void ra_teardown(struct netd *d)
+{
+	if (d->ra) {
+		unet_ra_close(d->ra);
+		d->ra = NULL;
+	}
+	memset(&d->v6, 0, sizeof(d->v6));
+}
+
+static int ra_setup(struct netd *d)
+{
+	int r;
+
+	ra_teardown(d);
+	if (!ipv6_wants_slaac(d))
+		return 0;
+	r = unet_ipv6_disable_ra(d->link.name);
+	if (r < 0 && d->verbose)
+		unet_log("cannot disable kernel RA on %s: %s", d->link.name,
+			 strerror(-r));
+	r = unet_ra_open(d->link.index, d->link.mac, &d->ra);
+	if (r < 0) {
+		unet_log("cannot open RA socket on %s: %s; IPv6 unavailable",
+			 d->link.name, strerror(-r));
+		d->ra = NULL;
+		return r;
+	}
+	unet_ra_send_rs(d->ra);
+	return 0;
+}
+
 /* One iteration of the state machine. */
 static void step(struct netd *d)
 {
@@ -338,6 +525,7 @@ static void step(struct netd *d)
 		if (r < 0) {
 			unet_log("link %s disappeared", d->link.name);
 			withdraw(d);
+			ra_teardown(d);
 			d->have_link = 0;
 			d->state = NETD_WAIT_LINK;
 			return;
@@ -345,6 +533,7 @@ static void step(struct netd *d)
 		if (d->state != NETD_WAIT_LINK && !carrier_up(&d->link)) {
 			unet_log("carrier lost on %s", d->link.name);
 			withdraw(d);
+			ra_teardown(d);
 			d->state = NETD_WAIT_LINK;
 			return;
 		}
@@ -378,17 +567,21 @@ static void step(struct netd *d)
 				unet_log("waiting for carrier on %s", d->link.name);
 			return;
 		}
+		ra_setup(d);
 		d->state = NETD_ACQUIRE;
 		d->retry_at_ms = 0;
 		return;
 
 	case NETD_ACQUIRE:
+		if (d->ra)
+			do_slaac_poll(d);
 		if (unet_mono_ms() < d->retry_at_ms)
 			return;
 		do_acquire(d);
 		return;
 
 	case NETD_BOUND:
+		do_slaac_poll(d);
 		do_renew(d);
 		return;
 	}
@@ -408,9 +601,9 @@ static int run(struct netd *d)
 		return 1;
 	}
 
-	unet_log("started (method=%s, interface=%s)",
+	unet_log("started (method=%s, interface=%s, ipv6=%s)",
 		 d->cfg.method == UNET_METHOD_DHCP ? "dhcp" : "static",
-		 d->cfg.ifname);
+		 d->cfg.ifname, ipv6_mode_name(d->cfg.ipv6));
 
 	while (!unet_stop_requested) {
 		step(d);
@@ -418,6 +611,7 @@ static int run(struct netd *d)
 	}
 
 	withdraw(d);
+	ra_teardown(d);
 	unet_nl_close(d->nl);
 	unet_log("stopped");
 	return 0;
