@@ -31,12 +31,13 @@
  *   /data/app/<name>/                       root:<name> 0710, parent protected
  *   /data/app/<name>/data/                  app UID:root 0700, private data
  *   /run/app/                               root:root 0711, runtime parent
- *   /run/app/<name>/                        app UID:root 0570, verified runtime tree
+ *   /run/app/<name>/                        root:<app> 0550 (user) or root:root 0550 (system)
  *
  * Every app has a dedicated primary group with the same name as the app user.
- * Runtime entries are owned by the app UID with group 0: the owner gets
- * read/execute, while root-group operations get read/write/execute. Data homes
- * have no group or other permissions.
+ * User-app processes additionally receive GID 1000; system-app processes
+ * additionally receive GID 0. Runtime entries are root-owned and read/execute
+ * only, so apps cannot alter their verified code. Data homes have no group or
+ * other permissions.
  */
 #ifndef URADOS_PKG_H
 #define URADOS_PKG_H
@@ -182,8 +183,8 @@ int  pkg_meta_verify(const unsigned char *mf, size_t mflen, const unsigned char 
 /* archive.c */
 int  pkg_verify(const char *zip_path, const char *keys_dir, pkg_verified *v,
                 char *err, size_t errlen);
-int  pkg_extract(const char *zip_path, int appfd, uid_t uid, gid_t gid, const pkg_verified *v,
-                 char *err, size_t errlen);
+int  pkg_extract(const char *zip_path, int appfd, uid_t uid, gid_t gid, mode_t mode,
+                 const pkg_verified *v, char *err, size_t errlen);
 void pkg_verified_free(pkg_verified *v);
 
 /* manifest.c */

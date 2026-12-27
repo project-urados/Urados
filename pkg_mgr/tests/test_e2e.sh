@@ -66,7 +66,7 @@ gcc -static -O2 -Wall -o "$T/probe" "$HERE/tests/probe.c"
 sudo -n mkdir -p "$ROOT/etc/urados/keys" "$ROOT/data"
 sudo -n cp /etc/login.defs "$ROOT/etc/login.defs"
 printf 'root:x:0:0:root:/root:/bin/sh\n' | sudo -n tee "$ROOT/etc/passwd" >/dev/null
-printf 'root:x:0:\nusers:x:100:\nextras:x:101:notes\n' | sudo -n tee "$ROOT/etc/group" >/dev/null
+printf 'root:x:0:\nusers:x:1000:\nextras:x:1001:notes\n' | sudo -n tee "$ROOT/etc/group" >/dev/null
 printf 'root:!:19000:0:99999:7:::\n' | sudo -n tee "$ROOT/etc/shadow" >/dev/null
 printf 'root:!::\nusers:!::\nextras:!::\n' | sudo -n tee "$ROOT/etc/gshadow" >/dev/null
 sudo -n chmod 600 "$ROOT/etc/shadow" "$ROOT/etc/gshadow"
@@ -188,12 +188,13 @@ set -e
 cat "$T/run.log" | sed 's/^/          /'
 expect_eq "start returns the entry point's exit status" "0" "$RC"
 expect_eq "entry runs as the app user" "1" "$(grep -c "^uid=$APP_UID " "$T/run.log")"
-expect_eq "entry gets only its dedicated group, not extra memberships" "1" "$(grep -c "^groups=$NOTES_GID$" "$T/run.log")"
+expect_eq "entry gets its private group and GID 1000" "1" "$(grep -c "^groups=1000,$NOTES_GID$" "$T/run.log")"
 expect_eq "entry receives its arguments" "2" "$(grep -c '^arg=' "$T/run.log")"
-expect_eq "runtime directory has appuid:root 0570 permissions" "1" "$(grep -c '^runtime_dir=appuid:root 570$' "$T/run.log")"
-expect_eq "runtime entry has appuid:root 0570 permissions" "1" "$(grep -c '^runtime_file=appuid:root 570$' "$T/run.log")"
+expect_eq "runtime directory is root:app-group 0550" "1" "$(grep -c '^runtime_dir=root:app-group 550$' "$T/run.log")"
+expect_eq "runtime entry is root:app-group 0550" "1" "$(grep -c '^runtime_file=root:app-group 550$' "$T/run.log")"
 expect_eq "entry cannot write its verified package file" "1" "$(grep -c '^runtime_file_write=denied' "$T/run.log")"
 expect_eq "entry cannot create files in its runtime directory" "1" "$(grep -c '^runtime_create=denied' "$T/run.log")"
+expect_eq "entry cannot chmod its runtime files" "1" "$(grep -c '^runtime_chmod=denied' "$T/run.log")"
 expect_eq "entry cannot replace its /run/app entry" "1" "$(grep -c '^rename_runtime=denied' "$T/run.log")"
 expect_eq "entry can list its own runtime payload" "1" "$(grep -c '^runtime_list=ok' "$T/run.log")"
 expect_eq "entry can read its own package code" "1" "$(grep -c '^read_extra=ok' "$T/run.log")"
@@ -203,7 +204,7 @@ expect_eq "entry can write its own data" "1" "$(grep -c '^data_write=ok' "$T/run
 expect_eq "probe reports PASS" "1" "$(grep -c '^probe=PASS' "$T/run.log")"
 expect_eq "data file is owned by the app user" "$NOTES_UID" "$(sudo -n stat -c '%u' "$ROOT/data/app/notes/data/probe-data.txt")"
 expect_eq "app-created data file has no group permissions" "600" "$(sudo -n stat -c '%a' "$ROOT/data/app/notes/data/probe-data.txt")"
-expect_eq "runtime package entry is appuid:root 0570" "$NOTES_UID:0 570" "$(stat_of "$ROOT/run/app/notes/notes")"
+expect_eq "runtime package entry is root:app-group 0550" "0:$NOTES_GID 550" "$(stat_of "$ROOT/run/app/notes/notes")"
 expect_eq "runtime parent is root:root 0711" "0:0 711" "$(stat_of "$ROOT/run/app")"
 
 sudo -n cp /bin/false "$ROOT/run/app/notes/notes"
@@ -500,15 +501,35 @@ cp "$T/probe" "$T/sysname/app/sysd"
 "$URDEV" pack "$T/sysname" "$T/sysname-1.0.0.zip" --key "$T/company.key" --cert "$T/company-chain.pem" >/dev/null
 expect_fail "a user app cannot take a system app's name" sudo -n "$URPKG" --root "$ROOT" install "$T/sysname-1.0.0.zip"
 
+printf 'gid0-readable\n' | sudo -n tee "$ROOT/data/system-group-readable" >/dev/null
+printf 'before\n' | sudo -n tee "$ROOT/data/system-group-writable" >/dev/null
+sudo -n chown 0:0 "$ROOT/data/system-group-readable" "$ROOT/data/system-group-writable"
+sudo -n chmod 0640 "$ROOT/data/system-group-readable"
+sudo -n chmod 0660 "$ROOT/data/system-group-writable"
+expect_fail "user apps cannot read root-group-only files" \
+    sudo -n "$URPKG" --root "$ROOT" start other --op read /data/system-group-readable
+expect_fail "user apps cannot write root-group-only files" \
+    sudo -n "$URPKG" --root "$ROOT" start other --op write /data/system-group-writable
 set +e
-sudo -n "$URPKG" --root "$ROOT" start sysd --whoami >"$T/sys-run.log" 2>&1
+sudo -n "$URPKG" --root "$ROOT" start sysd --system-check >"$T/sys-run.log" 2>&1
 RC=$?
 set -e
 cat "$T/sys-run.log" | sed 's/^/          /'
 expect_eq "system app start returns its exit status" "0" "$RC"
-expect_eq "system app runs under its dedicated user" "1" "$(grep -c "^uid=$SYSD_UID euid=$SYSD_UID$" "$T/sys-run.log")"
-expect_eq "system app is confined by no_new_privs" "1" "$(grep -c '^no_new_privs=1$' "$T/sys-run.log")"
+expect_eq "system app runs under a non-root UID with GID 0" "1" "$(grep -c '^system_identity=nonroot-with-gid0$' "$T/sys-run.log")"
+expect_eq "system app gets its private group and GID 0" "1" "$(grep -c "^groups=0,$SYSD_GID$" "$T/sys-run.log")"
+expect_eq "system runtime is root:root 0550" "1" "$(grep -c '^system_runtime=root:root 550$' "$T/sys-run.log")"
+expect_eq "system app cannot modify runtime code" "1" "$(grep -c '^system_code_write=denied$' "$T/sys-run.log")"
+expect_eq "system app cannot chmod runtime code" "1" "$(grep -c '^system_code_chmod=denied$' "$T/sys-run.log")"
+expect_eq "system app cannot create files in its runtime tree" "1" "$(grep -c '^system_runtime_create=denied$' "$T/sys-run.log")"
+expect_eq "GID 0 grants read access to root-group-readable files" "1" "$(grep -c '^gid0_read=ok$' "$T/sys-run.log")"
+expect_eq "GID 0 grants writes where root-group write is allowed" "1" "$(grep -c '^gid0_write=ok$' "$T/sys-run.log")"
+expect_eq "system app cannot regain root" "1" "$(grep -c '^setuid0=denied$' "$T/sys-run.log")"
+expect_eq "system app remains confined by no_new_privs" "1" "$(grep -c '^no_new_privs=1$' "$T/sys-run.log")"
+expect_eq "system security probe reports PASS" "1" "$(grep -c '^system_probe=PASS$' "$T/sys-run.log")"
 expect_eq "system app carries the stop/update marker" "1" "$(grep -c '^env_marker=sysd$' "$T/sys-run.log")"
+expect_eq "the system app changed only a permitted root-group file" "1" "$(sudo -n grep -c '^system-app$' "$ROOT/data/system-group-writable")"
+expect_eq "system payload remains root-owned and read/execute-only" "0:0 550" "$(stat_of "$ROOT/run/app/sysd/sysd")"
 
 start_hold sysd "$T/hold-sys.log" --hold 120; HS=$!
 expect_ok "a system app is running in the background" wait_log "$T/hold-sys.log" "hold=started"

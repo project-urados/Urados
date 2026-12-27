@@ -187,7 +187,7 @@ Start an installed application and pass arguments after the application name:
 sudo urpkg start my-app -- hello world
 ```
 
-`urpkg install` verifies and stores the signed archive, creates a dedicated user and primary group named after the app, and creates its private data home. It does not persist an extracted package-code tree. `urpkg start` verifies the root-owned archive again, extracts the payload into a fresh tree under `/run/app/<name>`, atomically publishes it, drops privileges in the child process, sets `no_new_privs`, clears the inherited environment, and executes the manifest entry from that runtime tree. The canonical `apps/` prefix is mapped to the payload root under `/run/app/<name>`; `system_cache/app/` remains accepted for old packages.
+`urpkg install` verifies and stores the signed archive, creates a dedicated user and primary group named after the app, and creates its private data home. At launch, user apps receive supplementary GID 1000; system apps receive supplementary GID 0. It does not persist an extracted package-code tree. `urpkg start` verifies the root-owned archive again, extracts the payload into a fresh root-owned, read/execute-only tree under `/run/app/<name>`, atomically publishes it, drops privileges in the child process, sets `no_new_privs`, clears the inherited environment, and executes the manifest entry from that runtime tree. The canonical `apps/` prefix is mapped to the payload root under `/run/app/<name>`; `system_cache/app/` remains accepted for old packages.
 
 ## Command reference
 
@@ -226,7 +226,7 @@ urpkg [--root DIR] [--keys DIR] [--system-keys DIR] update [--system] [--force] 
 
 ## System apps
 
-A system app is an administrator-approved app with a broader system command PATH and a separate system trust root. It is still confined under its own non-root UID/GID, private data home, runtime permissions, and `no_new_privs`. A user app cannot become one, because all of the following must hold:
+A system app is an administrator-approved app with a broader system command PATH and a separate system trust root. It runs under its own non-root UID and private primary group, plus supplementary GID 0, with a private data home, a root-owned non-writable runtime tree, and `no_new_privs`. GID 0 grants only access permitted by each file's group mode bits; it does not grant root's DAC bypass. A user app cannot become one, because all of the following must hold:
 
 - **Signed manifest.** The package manifest contains `<system>true</system>`. The flag is part of the signed `manifest.xml`, so it cannot be added after signing.
 - **Separate trust root.** A system package verifies only against `/etc/urados/system-keys/`. A user package verifies only against `/etc/urados/keys/`. A root that is trusted for user apps cannot produce a system app, and a system root cannot sign a user app.
@@ -256,7 +256,7 @@ sudo urpkg start sysd -- hello
 What differs from a user app:
 
 - **Separate trust root and broader PATH.** The trusted archive is stored as `/data/app_progs/<name>.system.zip`, owned by `root:root` with mode `0600`. The environment includes `PATH=/urados/bin/system:/urados/bin/user:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` and the marker `URADOS_SYSTEM_APP=<name>`.
-- **Still confined.** The app gets a dedicated non-root user and group named `<name>`, a private `/data/app/<name>/data` home, a read/execute runtime tree, and `no_new_privs`. It cannot read another app's private data or modify root-owned system/code files through ordinary DAC permissions.
+- **Still confined.** The app gets a dedicated non-root user and private primary group named `<name>`, plus supplementary GID 0, a private `/data/app/<name>/data` home, a `root:root 0550` runtime tree, and `no_new_privs`. It can read/write root-group files only when their group mode bits allow it. It cannot modify its own verified runtime code, access owner-only files through GID 0, or regain root.
 - **Same verification and runtime layout.** `start` verifies the archive through a pinned file descriptor, extracts it fresh into `/run/app/<name>`, and publishes it atomically, as for user apps. A failed verification never runs the entry.
 - **Same lifecycle commands.** `stop`, `update --system` and `uninstall` take the per-app lock and operate on the app's dedicated UID. `update --system` accepts only a newer version from the same publisher key, and downgrades are refused.
 
@@ -284,10 +284,11 @@ After installation, the trusted archive is stored at:
 /data/app_progs/.locks/     root-only per-app locks
 /data/app/<name>/           root:<name>, mode 0710 (protected app parent)
 /data/app/<name>/data/      app-UID:root, mode 0700 (persistent app data)
-/run/app/<name>/            app-UID:root, mode 0570 (verified volatile payload)
+/run/app/<user-app>/        root:<app-private-GID>, mode 0550 (verified volatile payload)
+/run/app/<system-app>/      root:root, mode 0550 (verified volatile payload)
 ```
 
-The init system must mount `/run` as a root-owned tmpfs and create `/run/app` as `root:root 0711` during boot. `urpkg start` only validates that parent and will not create or change its permissions. Start also validates persistent package-store permissions but does not set them up; installation does that. The package archive is the source of truth for verification. Failed verification or extraction does not replace the previous complete runtime tree. The `0570` runtime permissions give the app owner read/execute and GID 0 read/write/execute; the app runs with its dedicated primary GID, so it receives only owner permissions. Because the runtime tree is owned by the app UID, it can chmod its own files/directories; each successful `start` verifies and freshly extracts the trusted archive before launching. See [App filesystem and execution model](APP-SANDBOX.md) for these permission-model limits.
+The init system must mount `/run` as a root-owned tmpfs and create `/run/app` as `root:root 0711` during boot. `urpkg start` only validates that parent and will not create or change its permissions. Start also validates persistent package-store permissions but does not set them up; installation does that. The package archive is the source of truth for verification. Failed verification or extraction does not replace the previous complete runtime tree. Each app's runtime is root-owned mode `0550`: user apps can read/execute through their private primary group; system apps can read/execute through GID 0. Neither can chmod or write its runtime. GID 1000 and GID 0 grant only ordinary group-mode access, not root-equivalent access. See [App filesystem and execution model](APP-SANDBOX.md) for details and limits.
 
 ## Staged operation and testing
 

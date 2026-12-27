@@ -1,6 +1,6 @@
 # App filesystem and execution model
 
-Urados gives each app exactly one Unix user and one dedicated primary group, both named after the package. Access isolation uses ordinary Unix ownership, mode bits, distinct UIDs/GIDs, and the kernel `no_new_privs` flag. POSIX ACLs and mandatory access control are not used by the package manager.
+Urados gives each app exactly one Unix user and one dedicated primary group, both named after the package. At launch, a user app also receives supplementary GID 1000; a system app instead receives supplementary GID 0. Access isolation uses ordinary Unix ownership, mode bits, distinct UIDs/GIDs, and the kernel `no_new_privs` flag. POSIX ACLs and mandatory access control are not used by the package manager.
 
 An app's name is both its Unix user name and its folder and file name on ext4, so it must match `[a-z_][a-z0-9_-]*` and be at most 32 bytes. Names containing `/`, `.`, upper case, spaces or control characters are refused before any account or file is created.
 
@@ -17,9 +17,10 @@ An app's name is both its Unix user name and its folder and file name on ext4, s
 | `/data/app/<app>/data` | `<app-UID>:root`, `0700` | Persistent app-private writable data; group and other have no permissions. |
 | `/run` | `root:root`, `0755` tmpfs | Init-managed volatile filesystem; must be a real directory/mountpoint, not an app-owned symlink. |
 | `/run/app` | `root:root`, `0711` | Created and secured by init at boot; `urpkg start` only validates it. |
-| `/run/app/<app>` and payload entries | `<app-UID>:root`, `0570` | Freshly verified runtime payload; app-owner gets `r-x`, GID 0 gets `rwx`, other gets no access. |
+| `/run/app/<user-app>` and payload entries | `root:<app>`, `0550` | Freshly verified user-app code; app's private group gets read/execute only. |
+| `/run/app/<system-app>` and payload entries | `root:root`, `0550` | Freshly verified system-app code; GID 0 gets read/execute only. |
 
-App processes have their own UID and exactly their dedicated primary group, not GID 0. When the process UID matches a file's owner, Unix permission checks use the owner bits, so the runtime's GID-0 `rwx` group permissions do not give the app write access under the initial `0570` modes. The root-owned `/run/app` parent is not writable by apps, which prevents an app from replacing its top-level runtime entry. If `/data` is absent, the package manager creates it as root:root mode `0711`; an existing `/data` must be root-owned and not writable by group or others, and its group/mode are preserved so mounted data filesystems are not unexpectedly changed. Persistent data is stored separately at `/data/app/<app>/data` and is created with no group or other permissions.
+App processes always run under their own non-root UID and private primary group. A user app additionally has GID 1000; a system app additionally has GID 0. These supplementary groups provide only the access granted by ordinary group permission bits—not root's DAC bypass. The runtime trees are owned by root, so neither class can chmod or write its verified payload. The root-owned `/run/app` parent is also not writable by apps, preventing replacement of a top-level runtime entry. If `/data` is absent, the package manager creates it as root:root mode `0711`; an existing `/data` must be root-owned and not writable by group or others, and its group/mode are preserved so mounted data filesystems are not unexpectedly changed. Persistent data is stored separately at `/data/app/<app>/data` and is created with no group or other permissions.
 
 ## Package lifecycle and process start
 
@@ -38,7 +39,7 @@ Installation configures the persistent package store, lock files, app parent, an
 Each app process is started by the root `urpkg` process in a forked child that:
 
 1. (`--root` staging only) changes root to the staging tree;
-2. sets supplementary groups to exactly `{users}`, then sets the primary GID and app UID;
+2. sets supplementary groups to exactly `{app-private-GID, 1000}` for user apps or `{app-private-GID, 0}` for system apps (deduplicated if equal), then sets the primary GID and app UID;
 3. checks that `setuid(0)` now fails;
 4. sets `no_new_privs`, so setuid/setgid binaries and file capabilities cannot raise its privilege again;
 5. enters the app's data home, sets `umask 0077`, clears the inherited environment to `PATH=/urados/bin/user`, `HOME`, `USER` and `LANG`, and execs the verified entry under `/run/app/<name>`. A `.pyz` (PyApp) entry is exec'd as `<device python> -I -B /run/app/<name>/<entry>.pyz`. The device Python path must be absolute; its actual executability is determined by the confined `execve`. Ownership and mode are not inspected because the Urados root filesystem is protected by dm-verity.
@@ -47,13 +48,13 @@ The UID/GID drop and `no_new_privs` are the privilege boundary.
 
 ## System apps use the same confinement model
 
-A system app (`<system>true</system>` in its signed manifest, installed with `urpkg install --system`) uses the same UID/GID, private data, runtime ownership, and `no_new_privs` confinement as a user app. It differs by using the separate system CA roots in `/etc/urados/system-keys/` and receiving the broader system command PATH. It cannot read another app's private data or write root-owned system/code paths through ordinary DAC permissions. See [Package manager and developer tools](PACKAGE-MANAGER.md#system-apps) for the publishing and install steps.
+A system app (`<system>true</system>` in its signed manifest, installed with `urpkg install --system`) uses its own non-root UID and private primary group, plus supplementary GID 0. Its runtime code is extracted as `root:root 0550`, so GID 0 grants it read/execute but not permission to change its own code. It can read or write other root-group files only when their group permission bits allow that operation; it does not gain root's ability to bypass DAC and cannot read owner-only files by virtue of GID 0. System apps also use the separate system CA roots in `/etc/urados/system-keys/` and receive the broader system command PATH. See [Package manager and developer tools](PACKAGE-MANAGER.md#system-apps) for the publishing and install steps.
 
 The rest of this document describes user apps only.
 
 ## Permission-model limits
 
-The requested runtime ownership makes the app UID the owner of `/run/app/<name>` and of its payload files. The initial `0570` modes give the app read/execute but not write; however, Unix owners may change permissions on their own files and directories. Therefore this is a default read/execute state, not an immutable package tree: an app can chmod or alter its own runtime tree after launch. The package manager's guarantee is that it verifies and freshly extracts the signed package before each `start`; a later start replaces runtime modifications with the trusted payload. For a stronger guarantee that the tree remains unmodifiable even by its owner, the runtime files/directories must not be owned by the app UID (for example, use root ownership with a named-user read/execute ACL, or a separately enforced read-only mount).
+The runtime tree is root-owned (`root:<app-private-GID> 0550` for user apps and `root:root 0550` for system apps). Apps can read and execute their verified payload but cannot write it or change its permissions; every successful `start` still verifies and freshly extracts the signed package before execution. The app owns its `data/` directory and can change its own mode, so the owner is trusted not to expose its own persistent data to other local users.
 
 The app also owns its `data/` directory and can change its own mode. The directory starts at `0700` with no group/other permissions, but an app that deliberately chmods its data home or files can expose them to other local users subject to parent traversal permissions. Ownership-based privacy is the default; the owner is trusted with its own data.
 
@@ -69,4 +70,4 @@ The `--root DIR` staging mode is not a security boundary. It uses a plain chroot
 
 Existing installations that used the old persistent `system_cache` directories or ACL-based data homes need migration. Keep the root-protected archive at `/data/app_progs/<app>.zip`, recreate `/data/app/<app>/data` as owned by that app UID with group 0 and mode `0700`, and remove obsolete `system_cache` trees after verifying that any app-created files which must persist are backed up. Reboot or clear old runtime entries under `/run/app` after upgrading. Existing SELinux mappings (`<name>_u`) or shared-group records also need manual cleanup; ensure every app account has a dedicated primary group with the same name. `urpkg` does not migrate old ACLs or SELinux records automatically.
 
-Run `make test` for certificate and filesystem end-to-end coverage. The end-to-end suite needs passwordless `sudo`. On the target, verify the `/run` filesystem is writable by root and volatile, each app runs as its own UID with only its dedicated primary group, runtime trees have owner app UID/group 0/mode `0570`, private data homes have owner app UID/group 0/mode `0700`, and another app cannot access them by default. Passing staged tests does not prove the host's account, mount, or filesystem configuration.
+Run `make test` for certificate and filesystem end-to-end coverage. The end-to-end suite needs passwordless `sudo`. On the target, verify `/run` is volatile, each app runs as its own non-root UID and private primary group, user apps have supplementary GID 1000, system apps have supplementary GID 0, runtime trees are root-owned mode `0550`, private data homes are app-UID-owned mode `0700`, and other apps cannot access private data by default. GID 1000 and GID 0 grant only the access allowed by group mode bits. Passing staged tests does not prove the host's account, mount, or filesystem configuration.

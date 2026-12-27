@@ -393,13 +393,12 @@ int pkg_verify(const char *zip_path, const char *keys_dir, pkg_verified *v,
 }
 
 /*
- * Extracts every app/ payload into a fresh /run/app/<name> runtime tree.
- * Files are app-UID:root mode 0570: the app owner can read/execute while root's
- * group can read/write/execute. Every byte is re-hashed against the signed
- * digest as it is written.
+ * Extracts every app/ payload into a fresh /run/app/<name> runtime tree using
+ * the caller's explicit owner/group/mode. Every byte is re-hashed against the
+ * signed digest as it is written.
  */
-int pkg_extract(const char *zip_path, int appfd, uid_t uid, gid_t gid, const pkg_verified *v,
-                char *err, size_t errlen)
+int pkg_extract(const char *zip_path, int appfd, uid_t uid, gid_t gid, mode_t mode,
+                const pkg_verified *v, char *err, size_t errlen)
 {
     zip_t *z;
     zip_int64_t count;
@@ -460,7 +459,7 @@ int pkg_extract(const char *zip_path, int appfd, uid_t uid, gid_t gid, const pkg
             if (!next)
                 break; /* tok is the final file name */
             {
-                int nfd = pkg_open_subdir(cur, tok, 0570, uid, gid);
+                int nfd = pkg_open_subdir(cur, tok, mode, uid, gid);
 
                 close(cur);
                 if (nfd < 0) {
@@ -472,8 +471,8 @@ int pkg_extract(const char *zip_path, int appfd, uid_t uid, gid_t gid, const pkg
             }
             tok = next;
         }
-        /* App-owner read/execute; group 0 root has full access. */
-        fmode = 0570;
+        /* Runtime payloads are never writable by the unprivileged app. */
+        fmode = mode;
 
         ffd = openat(cur, tok, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         close(cur);

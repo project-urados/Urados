@@ -46,7 +46,9 @@
 #define APPS_ROOT_MODE 0711  /* /data/app: traverse only */
 #define APP_DATA_MODE  0700  /* app UID:root; no group or other access */
 #define RUN_ROOT_MODE  0711  /* root:root; runtime parent, traverse only */
-#define RUNTIME_MODE   0570  /* app UID:root; owner r-x, root group rwx */
+#define RUNTIME_MODE   0550  /* root:app; app group r-x, no writes */
+#define USER_SHARED_GID 1000 /* user-app supplemental group */
+#define SYSTEM_RUNTIME_MODE 0550 /* root:root; system group r-x, no writes */
 #define PKG_BUSYBOX    "/bin/busybox"
 #define LOCKS_DIR      ".locks"
 
@@ -245,7 +247,7 @@ static int lock_app_at(int locks_fd, const char *name, int setup_permissions)
 }
 
 /* Creates a randomized sibling directory for a fully verified runtime extract. */
-static int create_runtime_staging_dir(int runtime_fd, uid_t uid, gid_t gid,
+static int create_runtime_staging_dir(int runtime_fd, uid_t uid, gid_t gid, mode_t mode,
                                       char *name, size_t namelen)
 {
     char path[128];
@@ -267,7 +269,7 @@ static int create_runtime_staging_dir(int runtime_fd, uid_t uid, gid_t gid,
     }
     snprintf(name, namelen, "%s", base);
     fd = openat(runtime_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0 || fchown(fd, uid, gid) != 0 || fchmod(fd, RUNTIME_MODE) != 0) {
+    if (fd < 0 || fchown(fd, uid, gid) != 0 || fchmod(fd, mode) != 0) {
         int saved = errno;
         if (fd >= 0)
             close(fd);
@@ -722,7 +724,8 @@ static int check_interpreter(const pkg_opts *o)
  * Runs an app under its own account. The forked child is the only process that
  * holds root, and it gives that up irreversibly before exec:
  *   1. --root staging only: chroot into the staging tree;
- *   2. supplementary groups = {users}, then setgid, then setuid;
+ *   2. supplementary groups = {app group, GID 1000 for user apps or GID 0 for
+ *      system apps}, then setgid, then setuid;
  *   3. confirm root cannot be regained;
  *   4. set no_new_privs, so setuid/setgid binaries cannot raise privilege;
  *   5. enter the app data home, clear the environment, and exec the verified
@@ -738,7 +741,8 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
     char systemen[PKG_NAME_MAX + 32];
     char *app_argv[PKG_ARGS_MAX + 4];
     char *envp[6];
-    gid_t groups[1];
+    gid_t groups[2];
+    size_t ngroups = 0;
     int n = 0, i, status = 0, pyz;
     pid_t pid;
 
@@ -751,9 +755,15 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
     pyz = pkg_entry_is_pyz(entry);
     if (pyz && check_interpreter(o) != 0)
         return -1;
-    /* The app process gets exactly its dedicated primary group, nothing else from
-     * host account configuration. */
-    groups[0] = gid;
+    /* Do not inherit host group configuration. Add only the class policy group,
+     * deduplicated when it matches the app's private primary group. */
+    groups[ngroups++] = gid;
+    if (system) {
+        if (gid != 0)
+            groups[ngroups++] = 0;
+    } else if (gid != USER_SHARED_GID) {
+        groups[ngroups++] = USER_SHARED_GID;
+    }
     snprintf(home, sizeof(home), "%s/%s/%s", PKG_APPDATA_DIR, name, PKG_APP_DATA_SUBDIR);
     if (snprintf(path, sizeof(path), "%s/%s/%s", PKG_RUN_DIR, name, suffix) >= (int)sizeof(path))
         return -1;
@@ -785,7 +795,7 @@ static int run_entry(const pkg_opts *o, const char *name, uid_t uid, gid_t gid,
     }
     if (pid == 0) {
         if ((o->root[0] != '\0' && chroot(o->root) != 0) ||
-            setgroups(1, groups) != 0 || setgid(gid) != 0 || setuid(uid) != 0)
+            setgroups(ngroups, groups) != 0 || setgid(gid) != 0 || setuid(uid) != 0)
             _exit(125);
         /* Root must be unrecoverable: setuid(0) has to fail. */
         if (setuid(0) == 0)
@@ -921,13 +931,15 @@ static int start_system_app(const pkg_opts *o, const char *name, int argc, char 
             goto out;
         }
     }
-    code_fd = create_runtime_staging_dir(runtime_fd, uid, 0, code_tmp_name, sizeof(code_tmp_name));
+    code_fd = create_runtime_staging_dir(runtime_fd, 0, 0, SYSTEM_RUNTIME_MODE,
+                                         code_tmp_name, sizeof(code_tmp_name));
     if (code_fd < 0) {
         msg_err("cannot create runtime staging directory: %s", strerror(errno));
         goto out;
     }
     code_tmp_created = 1;
-    if (pkg_extract(zip_fd_path, code_fd, uid, 0, &v, err, sizeof(err)) != 0) {
+    if (pkg_extract(zip_fd_path, code_fd, 0, 0, SYSTEM_RUNTIME_MODE,
+                    &v, err, sizeof(err)) != 0) {
         msg_err("cannot extract the verified package to %s: %s", PKG_RUN_DIR, err);
         goto out;
     }
@@ -1078,14 +1090,15 @@ int pkg_cmd_start(const char *name, int argc, char **argv, const pkg_opts *o)
 
     /* 3. Extract into a hidden sibling, then atomically publish the complete
      * verified tree as /run/app/<name>. Failed extraction leaves the prior tree intact. */
-    code_fd = create_runtime_staging_dir(runtime_fd, uid, 0,
+    code_fd = create_runtime_staging_dir(runtime_fd, 0, appgid, RUNTIME_MODE,
                                          code_tmp_name, sizeof(code_tmp_name));
     if (code_fd < 0) {
         msg_err("cannot create runtime staging directory: %s", strerror(errno));
         goto out;
     }
     code_tmp_created = 1;
-    if (pkg_extract(zip_fd_path, code_fd, uid, 0, &v, err, sizeof(err)) != 0) {
+    if (pkg_extract(zip_fd_path, code_fd, 0, appgid, RUNTIME_MODE,
+                    &v, err, sizeof(err)) != 0) {
         msg_err("cannot extract the verified package to %s: %s", PKG_RUN_DIR, err);
         goto out;
     }

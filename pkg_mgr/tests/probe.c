@@ -87,16 +87,16 @@ static int self_check(int argc, char **argv)
     snprintf(extra, sizeof(extra), "%s/extra.txt", runtime);
     snprintf(newfile, sizeof(newfile), "%s/created-by-app", runtime);
 
-    if (stat(runtime, &st) == 0 && st.st_uid == getuid() && st.st_gid == 0 &&
-        (st.st_mode & 07777) == 0570)
-        printf("runtime_dir=appuid:root 570\n");
+    if (stat(runtime, &st) == 0 && st.st_uid == 0 && st.st_gid == getgid() &&
+        (st.st_mode & 07777) == 0550)
+        printf("runtime_dir=root:app-group 550\n");
     else {
         printf("runtime_dir=FAILED\n");
         ok = 0;
     }
-    if (stat(argv[0], &st) == 0 && st.st_uid == getuid() && st.st_gid == 0 &&
-        (st.st_mode & 07777) == 0570)
-        printf("runtime_file=appuid:root 570\n");
+    if (stat(argv[0], &st) == 0 && st.st_uid == 0 && st.st_gid == getgid() &&
+        (st.st_mode & 07777) == 0550)
+        printf("runtime_file=root:app-group 550\n");
     else {
         printf("runtime_file=FAILED\n");
         ok = 0;
@@ -128,7 +128,14 @@ static int self_check(int argc, char **argv)
         printf("runtime_create=denied (%s)\n", strerror(errno));
     }
 
-    /* The app owns its runtime directory, but cannot replace its /run/app entry. */
+    if (chmod(argv[0], 0755) == 0) {
+        printf("runtime_chmod=ALLOWED\n");
+        ok = 0;
+    } else {
+        printf("runtime_chmod=denied (%s)\n", strerror(errno));
+    }
+
+    /* The root-owned runtime directory cannot replace its /run/app entry. */
     if (rename(runtime, "/run/app/stolen") == 0) {
         printf("rename_runtime=ALLOWED\n");
         ok = 0;
@@ -209,10 +216,108 @@ static int whoami(void)
     return 0;
 }
 
+/* Verify that system authority comes only from supplementary GID 0. */
+static int system_check(const char *entry)
+{
+    gid_t groups[64];
+    char runtime[512], created[600];
+    int ng, i, has_root_group = 0, ok = 1, fd;
+    struct stat st;
+
+    printf("uid=%u euid=%u gid=%u\n", (unsigned)getuid(), (unsigned)geteuid(),
+           (unsigned)getgid());
+    ng = getgroups(64, groups);
+    printf("groups=");
+    for (i = 0; i < ng; i++) {
+        printf("%s%u", i ? "," : "", (unsigned)groups[i]);
+        if (groups[i] == 0)
+            has_root_group = 1;
+    }
+    printf("\n");
+    if (getuid() == 0 || geteuid() == 0 || !has_root_group) {
+        printf("system_identity=FAILED\n");
+        ok = 0;
+    } else {
+        printf("system_identity=nonroot-with-gid0\n");
+    }
+    printf("no_new_privs=%d\n", prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
+    {
+        const char *marker = getenv("URADOS_SYSTEM_APP");
+
+        printf("env_marker=%s\n", marker ? marker : "none");
+    }
+
+    snprintf(runtime, sizeof(runtime), "%s", entry);
+    {
+        char *slash = strrchr(runtime, '/');
+        if (!slash)
+            return 1;
+        *slash = '\0';
+    }
+    if (stat(runtime, &st) == 0 && st.st_uid == 0 && st.st_gid == 0 &&
+        (st.st_mode & 07777) == 0550)
+        printf("system_runtime=root:root 550\n");
+    else {
+        printf("system_runtime=FAILED\n");
+        ok = 0;
+    }
+    fd = open(entry, O_WRONLY | O_TRUNC);
+    if (fd >= 0) {
+        close(fd);
+        printf("system_code_write=ALLOWED\n");
+        ok = 0;
+    } else {
+        printf("system_code_write=denied\n");
+    }
+    if (chmod(entry, 0755) == 0) {
+        printf("system_code_chmod=ALLOWED\n");
+        ok = 0;
+    } else {
+        printf("system_code_chmod=denied\n");
+    }
+    snprintf(created, sizeof(created), "%s/created-by-system-app", runtime);
+    fd = open(created, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0) {
+        close(fd);
+        printf("system_runtime_create=ALLOWED\n");
+        ok = 0;
+    } else {
+        printf("system_runtime_create=denied\n");
+    }
+    fd = open("/data/system-group-readable", O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        printf("gid0_read=ok\n");
+    } else {
+        printf("gid0_read=FAILED (%s)\n", strerror(errno));
+        ok = 0;
+    }
+    fd = open("/data/system-group-writable", O_WRONLY | O_APPEND);
+    if (fd >= 0 && write(fd, "system-app\n", 11) == 11) {
+        close(fd);
+        printf("gid0_write=ok\n");
+    } else {
+        if (fd >= 0)
+            close(fd);
+        printf("gid0_write=FAILED (%s)\n", strerror(errno));
+        ok = 0;
+    }
+    if (setuid(0) == 0) {
+        printf("setuid0=ALLOWED\n");
+        ok = 0;
+    } else {
+        printf("setuid0=denied\n");
+    }
+    printf("system_probe=%s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--whoami") == 0)
         return whoami();
+    if (argc == 2 && strcmp(argv[1], "--system-check") == 0)
+        return system_check(argv[0]);
     if (argc == 4 && strcmp(argv[1], "--op") == 0)
         return one_op(argv[2], argv[3]);
     if (argc >= 3 && strcmp(argv[1], "--hold") == 0) {

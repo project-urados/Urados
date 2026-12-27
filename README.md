@@ -12,9 +12,9 @@ It provides three system components and four primary binaries:
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
 - `usysctl` supervises configured system services and provides a local command-line control interface.
 
-A separate system-app class exists for administrator-approved components. System apps use a separate trust root and broader system command PATH, but still run under a dedicated non-root account with private data and `no_new_privs`; they must be installed with `urpkg install --system`. See [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
+A separate system-app class exists for administrator-approved components. System apps use a separate trust root and broader system command PATH, and run under a dedicated non-root account with their private group plus supplementary GID 0. This grants only ordinary root-group file permissions—not root's permission bypass—and the system app's own runtime tree remains root-owned and read/execute-only. They must be installed with `urpkg install --system`. See [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
 
-At runtime, each app gets its own Unix UID and a folder named after the app. Mode bits and UID-owned data homes isolate each app's runtime and persistent data by default. App names are restricted to `[a-z_][a-z0-9_-]*` (at most 32 bytes) so they are safe as both user names and ext4 file and folder names.
+At runtime, each app gets its own Unix UID and private primary group. User apps also receive supplementary GID 1000; system apps instead receive supplementary GID 0. Private data homes and root-owned read/execute-only runtime trees isolate app state and code. App names are restricted to `[a-z_][a-z0-9_-]*` (at most 32 bytes) so they are safe as both user names and ext4 file and folder names.
 
 ![Urados package-manager lifecycle](docs/images/flow.png)
 
@@ -43,7 +43,7 @@ UOSS is intended to make collaboration and integration practical: adopters can u
 3. A device administrator installs only public, self-signed CA roots as `.crt` files in `/etc/urados/keys/`.
 4. `urpkg install` accepts a local path or HTTP(S) URL, verifies the certificate chain and package metadata, stores the verified archive as a root-owned `0600` file, creates the app account, creates its UID-owned private data home, and configures persistent package permissions.
 5. At boot, Uinit removes a stale `/run` symlink if present, mounts `/run` as tmpfs, and creates `/run/app` as `root:root 0711`. `urpkg start` validates that init-managed parent, takes the installed per-app lock, verifies the root-owned archive through a pinned file descriptor, extracts a fresh payload into `/run/app/<name>`, atomically publishes it, and launches the mapped manifest entry.
-6. The launch runs in a forked child that drops to the app UID/GID, makes root unrecoverable, sets `no_new_privs`, enters the persistent app data home, and clears the inherited environment before exec.
+6. The launch runs in a forked child that drops to the app UID and private primary GID, sets only the class-specific supplementary group (1000 for user apps, 0 for system apps), makes root unrecoverable, sets `no_new_privs`, enters the persistent app data home, and clears the inherited environment before exec.
 
 A failed verification or extraction does not replace the previous complete runtime tree. The trusted archive is the source of truth for package verification.
 
@@ -162,11 +162,11 @@ The main boundaries are:
 
 - **Package authenticity:** certificate chain validation, code-signing EKU and key usage checks, publisher signature verification, and SHA-256 metadata verification for every package file.
 - **Trusted storage:** installed archives live at `/data/app_progs/<name>.zip`, owned by `root:root` with mode `0600`; per-app locks serialize installation and start operations.
-- **Filesystem isolation:** each app has a distinct Unix UID and a dedicated primary group named after the app. App-owned `0700` data homes and app-UID-owned `0570` runtime trees (GID 0) prevent other apps from accessing either by default.
-- **Process confinement:** the app process runs with exactly its own UID and dedicated primary group, cannot regain root, and has `no_new_privs` set so setuid binaries cannot raise its privilege.
+- **Filesystem isolation:** each app has a distinct Unix UID and a dedicated primary group named after the app. Private `0700` data homes and root-owned `0550` runtime trees (grouped to the app's private group for user apps and GID 0 for system apps) prevent apps from changing verified runtime code.
+- **Process confinement:** user apps run with their private group plus GID 1000; system apps run with their private group plus GID 0. Both use a non-root UID, cannot regain root, and have `no_new_privs` set. Membership in a group grants only the access allowed by that file's group mode bits; it does not confer root's DAC bypass.
 - **Name safety:** app names are limited to `[a-z_][a-z0-9_-]*`, so they cannot contain path separators, dots, or other characters unsafe in a file name.
 
-Known limits: because the app UID owns its runtime tree and data home, it can change their permissions or modify its own runtime after launch. Every successful `start` verifies and freshly extracts the trusted package before execution, but the tree is not immutable to its owner. An app can also execute programs from its data home unless the filesystem is separately mounted `noexec`, and interpreted scripts remain unrestricted. See [`docs/APP-SANDBOX.md`](docs/APP-SANDBOX.md) for the permission model and its limits.
+Known limits: each app owns its private data home and can change its permissions or expose data it stores there. User apps share GID 1000, so any files explicitly made accessible to that group are shared with them. System apps share GID 0 permissions and can read or modify root-group files only where the file's group mode bits allow it; they cannot access owner-only files or bypass DAC as root. An app can also execute programs from its data home unless the filesystem is separately mounted `noexec`, and interpreted scripts remain unrestricted. See [`docs/APP-SANDBOX.md`](docs/APP-SANDBOX.md) for the permission model and its limits.
 
 The signed archive is the source of truth; package code is freshly verified and extracted for every start. Neither `apps/` nor the legacy `system_cache/app/` prefix is a persistent directory; both are logical manifest paths. Interpreted shell scripts remain a separate consideration: a trusted shell can interpret a readable script even when the kernel would deny direct execution of that script file.
 
