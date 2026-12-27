@@ -43,7 +43,7 @@ installs them into `/urados/bin/` (or use `DESTDIR` when staging an image).
 
 ## Configuration: `netd.conf`
 
-`uinit-netd` reads `/urados/etc/urados/network/netd.conf`. If the file is
+`uinit-netd` reads `/data/system/etc/network/netd.conf`. If the file is
 absent, it uses DHCPv4 + SLAAC on an automatically selected link. The
 format is one `key = value` per line, with `#` comments:
 
