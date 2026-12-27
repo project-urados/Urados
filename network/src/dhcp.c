@@ -1,17 +1,29 @@
 /*
  * dhcp.c - minimal DHCPv4 client (RFC 2131/2132) for a single Ethernet link.
  *
- * The client binds a UDP socket to 0.0.0.0:68 and pins it to the link with
- * SO_BINDTODEVICE, so it can run before the link has an address. It supports
- * the DORA exchange (DISCOVER, OFFER, REQUEST, ACK) and unicast renewal. It
- * does not implement DHCP INFORM, DECLINE, rebinding, or client-side ARP
- * conflict checks.
+ * Transmitting uses a UDP socket pinned to the link with SO_BINDTODEVICE.
+ * Receiving uses an AF_PACKET socket bound to the link, which the kernel
+ * delivers frames to before the IPv4 reverse-path filter (rp_filter) runs.
+ * With strict filtering (rp_filter=2) a plain UDP socket would drop an
+ * OFFER from a server on the link before the client has any address, because
+ * no route back to the server exists yet; AF_PACKET (as used by dhclient)
+ * avoids the check entirely. Where AF_PACKET is unavailable (for example a
+ * sandbox without CAP_NET_RAW) the client falls back to receiving on the
+ * UDP socket.
+ *
+ * Supports the DORA exchange (DISCOVER, OFFER, REQUEST, ACK) and unicast
+ * renewal. Does not implement DHCP INFORM, DECLINE, rebinding, or
+ * client-side ARP conflict checks.
  */
 #include "uinit-net.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
 #include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/udp.h>
 #include <poll.h>
 #include <stdint.h>
 #include <string.h>
@@ -64,13 +76,19 @@ struct dhcp_reply {
 	int has_gateway;
 	struct in_addr gateway;
 	int ndns;
-	struct in_addr dns[UNET_MAX_DNS];
+	struct unet_addr dns[UNET_MAX_DNS];
 	int has_lease;
 	uint32_t lease;
 	int has_t1;
 	uint32_t t1;
 	int has_server;
 	struct in_addr server_id;
+};
+
+struct dhcp_client {
+	int udp_fd;		/* transmit (and fallback receive) */
+	int pkt_fd;		/* AF_PACKET receive, or -1 */
+	unsigned char mac[6];
 };
 
 static void put_u32(unsigned char *p, uint32_t v)
@@ -143,7 +161,7 @@ static int build_msg(unsigned char *buf, size_t size, const struct unet_link *li
 	return 0;
 }
 
-static int open_client_socket(const struct unet_link *link)
+static int open_udp_socket(const struct unet_link *link)
 {
 	struct sockaddr_in sa;
 	int one = 1;
@@ -173,6 +191,49 @@ static int open_client_socket(const struct unet_link *link)
 		return e;
 	}
 	return fd;
+}
+
+/*
+ * Opens the AF_PACKET receive socket. Returns -1 when packet sockets are
+ * unavailable; the caller then receives on the UDP socket instead.
+ */
+static int open_packet_socket(const struct unet_link *link)
+{
+	struct sockaddr_ll sll;
+	int fd;
+
+	fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_IP));
+	if (fd < 0)
+		return -1;
+	memset(&sll, 0, sizeof(sll));
+	sll.sll_family = AF_PACKET;
+	sll.sll_protocol = htons(ETH_P_IP);
+	sll.sll_ifindex = link->index;
+	if (bind(fd, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int dhcp_open(const struct unet_link *link, struct dhcp_client *c)
+{
+	memset(c, 0, sizeof(*c));
+	c->pkt_fd = -1;
+	memcpy(c->mac, link->mac, 6);
+	c->udp_fd = open_udp_socket(link);
+	if (c->udp_fd < 0)
+		return c->udp_fd;
+	c->pkt_fd = open_packet_socket(link);
+	return 0;
+}
+
+static void dhcp_close(struct dhcp_client *c)
+{
+	if (c->udp_fd >= 0)
+		close(c->udp_fd);
+	if (c->pkt_fd >= 0)
+		close(c->pkt_fd);
 }
 
 static int send_msg(int fd, const unsigned char *msg, size_t len,
@@ -235,8 +296,13 @@ static int parse_options(const unsigned char *o, size_t len,
 			break;
 		case OPT_DNS:
 			for (uint8_t k = 0; k + 4 <= olen &&
-			     rep->ndns < UNET_MAX_DNS; k += 4)
-				memcpy(&rep->dns[rep->ndns++], v + k, 4);
+			     rep->ndns < UNET_MAX_DNS; k += 4) {
+				struct unet_addr *a = &rep->dns[rep->ndns++];
+
+				memset(a, 0, sizeof(*a));
+				a->family = AF_INET;
+				memcpy(&a->addr.v4, v + k, 4);
+			}
 			break;
 		case OPT_LEASE:
 			if (olen == 4) {
@@ -265,56 +331,153 @@ static int parse_options(const unsigned char *o, size_t len,
 }
 
 /*
+ * Extracts a DHCP payload from one AF_PACKET frame. Verifies the Ethernet
+ * header (optionally VLAN-tagged), IPv4/UDP shape, ports 67->68, and that
+ * the frame was not sent by ourselves. Returns the payload length or -1.
+ */
+static ssize_t extract_packet(const unsigned char *frame, size_t flen,
+			      const unsigned char our_mac[6],
+			      unsigned char *out, size_t outsize)
+{
+	size_t off = 14;	/* sizeof(struct ethhdr) */
+	uint16_t etype;
+	const struct iphdr *ip;
+	const struct udphdr *udp;
+	size_t ip_len, udp_len, pay_len;
+
+	if (flen < off + 2)
+		return -1;
+	etype = (uint16_t)((frame[12] << 8) | frame[13]);
+	if (etype == ETH_P_8021Q || etype == ETH_P_8021AD) {
+		if (flen < off + 6)
+			return -1;
+		etype = (uint16_t)((frame[16] << 8) | frame[17]);
+		off += 4;
+	}
+	if (etype != ETH_P_IP)
+		return -1;
+	/* Drop frames we transmitted ourselves (PACKET_OUTGOING). */
+	if (memcmp(frame + 6, our_mac, 6) == 0)
+		return -1;
+	if (flen < off + sizeof(*ip))
+		return -1;
+	ip = (const struct iphdr *)(frame + off);
+	if (ip->version != 4 || ip->protocol != IPPROTO_UDP)
+		return -1;
+	ip_len = (size_t)ip->ihl * 4;
+	if (ip_len < sizeof(*ip) || flen < off + ip_len + sizeof(*udp))
+		return -1;
+	udp = (const struct udphdr *)(frame + off + ip_len);
+	if (ntohs(udp->source) != DHCP_SERVER_PORT ||
+	    ntohs(udp->dest) != DHCP_CLIENT_PORT)
+		return -1;
+	udp_len = ntohs(udp->len);
+	if (udp_len < sizeof(*udp))
+		return -1;
+	pay_len = udp_len - sizeof(*udp);
+	if (pay_len > outsize || flen < off + ip_len + udp_len)
+		return -1;
+	memcpy(out, frame + off + ip_len + sizeof(*udp), pay_len);
+	return (ssize_t)pay_len;
+}
+
+/*
  * Waits for a reply that matches xid and our MAC and whose type is `want`
  * (or DHCPNAK when `want` is DHCPACK). Returns 0 with *rep filled in, or a
  * negative errno: -ETIMEDOUT at deadline, -EINTR on a stop request,
  * -EACCES on NAK.
  */
-static int wait_reply(int fd, const struct unet_link *link, uint32_t xid,
+static int wait_reply(struct dhcp_client *c, uint32_t xid,
 		      int want, int64_t deadline_ms, struct dhcp_reply *rep)
 {
 	unsigned char buf[DHCP_MSG_MAX];
+	unsigned char frame[DHCP_MSG_MAX + 64];
 
 	for (;;) {
 		int64_t left = deadline_ms - unet_mono_ms();
-		struct pollfd pfd = { .fd = fd, .events = POLLIN };
-		ssize_t n;
+		struct pollfd pfds[2];
+		int nfds = 1, pr;
+		const unsigned char *pay = NULL;
+		size_t pay_len = 0;
 		uint32_t got_xid;
 
 		if (unet_stop_requested)
 			return -EINTR;
 		if (left <= 0)
 			return -ETIMEDOUT;
-		if (poll(&pfd, 1, (int)(left > 1000 ? 1000 : left)) < 0) {
+
+		pfds[0].fd = c->pkt_fd >= 0 ? c->pkt_fd : c->udp_fd;
+		pfds[0].events = POLLIN;
+		pfds[0].revents = 0;
+		if (c->pkt_fd >= 0) {
+			pfds[1].fd = c->udp_fd;
+			pfds[1].events = POLLIN;
+			pfds[1].revents = 0;
+			nfds = 2;
+		}
+		pr = poll(pfds, nfds, (int)(left > 1000 ? 1000 : left));
+		if (pr < 0) {
 			if (errno == EINTR)
 				continue;
 			return -errno;
 		}
-		if (!(pfd.revents & POLLIN))
+		if (pr == 0)
 			continue;
 
-		n = recv(fd, buf, sizeof(buf), 0);
-		if (n < 0) {
-			if (errno == EINTR || errno == EAGAIN)
+		if (c->pkt_fd >= 0 && (pfds[0].revents & POLLIN)) {
+			ssize_t n = recv(c->pkt_fd, frame, sizeof(frame), 0);
+
+			if (n < 0) {
+				if (errno == EINTR || errno == EAGAIN)
+					continue;
+				return -errno;
+			}
+			ssize_t plen = extract_packet(frame, (size_t)n, c->mac,
+						      buf, sizeof(buf));
+
+			if (plen < 0)
 				continue;
-			return -errno;
+			pay = buf;
+			pay_len = (size_t)plen;
+		} else if (c->pkt_fd >= 0) {
+			/* Woke on the UDP fallback socket. */
+			ssize_t n = recv(c->udp_fd, buf, sizeof(buf), 0);
+
+			if (n < 0) {
+				if (errno == EINTR || errno == EAGAIN)
+					continue;
+				return -errno;
+			}
+			pay = buf;
+			pay_len = (size_t)n;
+		} else {
+			ssize_t n = recv(c->udp_fd, buf, sizeof(buf), 0);
+
+			if (n < 0) {
+				if (errno == EINTR || errno == EAGAIN)
+					continue;
+				return -errno;
+			}
+			pay = buf;
+			pay_len = (size_t)n;
 		}
-		if ((size_t)n < DHCP_OPTS_OFF + 1 || buf[0] != DHCP_BOOTREPLY)
+
+		if (pay_len < DHCP_OPTS_OFF + 1 || pay[0] != DHCP_BOOTREPLY)
 			continue;
-		got_xid = ((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) |
-			  ((uint32_t)buf[6] << 8) | buf[7];
+		got_xid = ((uint32_t)pay[4] << 24) | ((uint32_t)pay[5] << 16) |
+			  ((uint32_t)pay[6] << 8) | pay[7];
 		if (got_xid != xid)
 			continue;
-		if (memcmp(buf + 28, link->mac, 6) != 0)
+		if (memcmp(pay + 28, c->mac, 6) != 0)
 			continue;
-		if (buf[236] != 0x63 || buf[237] != 0x82 ||
-		    buf[238] != 0x53 || buf[239] != 0x63)
+		if (pay[236] != 0x63 || pay[237] != 0x82 ||
+		    pay[238] != 0x53 || pay[239] != 0x63)
 			continue;
 
 		memset(rep, 0, sizeof(*rep));
 		rep->xid = xid;
-		memcpy(&rep->yiaddr, buf + 16, 4);
-		if (parse_options(buf + DHCP_OPTS_OFF, (size_t)n - DHCP_OPTS_OFF,
+		memcpy(&rep->yiaddr, pay + 16, 4);
+		if (parse_options(pay + DHCP_OPTS_OFF, pay_len - DHCP_OPTS_OFF,
 				  rep) < 0)
 			continue;
 
@@ -334,6 +497,7 @@ static void fill_netcfg(const struct dhcp_reply *rep, struct unet_netcfg *out,
 		lease = UNET_LEASE_MIN_S;
 
 	memset(out, 0, sizeof(*out));
+	out->has_address = 1;
 	out->address = rep->yiaddr;
 	out->prefixlen = rep->has_mask ? rep->prefixlen : 24;
 	out->has_gateway = rep->has_gateway;
@@ -360,19 +524,20 @@ int unet_dhcp_acquire(const struct unet_link *link, unsigned int timeout_s,
 {
 	unsigned char msg[DHCP_MSG_MAX];
 	struct dhcp_reply offer, ack;
+	struct dhcp_client c;
 	struct in_addr any = { htonl(INADDR_BROADCAST) };
 	struct in_addr req_ip, server;
 	int64_t deadline = unet_mono_ms() + (int64_t)timeout_s * 1000;
 	size_t len;
 	uint32_t xid;
-	int fd, r;
+	int r;
 
 	if (link->mac_len != 6)
 		return -EINVAL;
 	if ((r = random_xid(&xid)) < 0)
 		return r;
-	if ((fd = open_client_socket(link)) < 0)
-		return fd;
+	if ((r = dhcp_open(link, &c)) < 0)
+		return r;
 
 	/* DISCOVER, resending until an OFFER arrives or time runs out. */
 	for (;;) {
@@ -381,11 +546,11 @@ int unet_dhcp_acquire(const struct unet_link *link, unsigned int timeout_s,
 		if ((r = build_msg(msg, sizeof(msg), link, xid, DHCPDISCOVER,
 				   (struct in_addr){ 0 }, NULL, NULL, &len)) < 0)
 			goto out;
-		if ((r = send_msg(fd, msg, len, any)) < 0)
+		if ((r = send_msg(c.udp_fd, msg, len, any)) < 0)
 			goto out;
 		if (step > deadline)
 			step = deadline;
-		r = wait_reply(fd, link, xid, DHCPOFFER, step, &offer);
+		r = wait_reply(&c, xid, DHCPOFFER, step, &offer);
 		if (r == 0)
 			break;
 		if (r != -ETIMEDOUT)
@@ -406,11 +571,11 @@ int unet_dhcp_acquire(const struct unet_link *link, unsigned int timeout_s,
 		if ((r = build_msg(msg, sizeof(msg), link, xid, DHCPREQUEST,
 				   (struct in_addr){ 0 }, &req_ip, &server, &len)) < 0)
 			goto out;
-		if ((r = send_msg(fd, msg, len, any)) < 0)
+		if ((r = send_msg(c.udp_fd, msg, len, any)) < 0)
 			goto out;
 		if (step > deadline)
 			step = deadline;
-		r = wait_reply(fd, link, xid, DHCPACK, step, &ack);
+		r = wait_reply(&c, xid, DHCPACK, step, &ack);
 		if (r == 0)
 			break;
 		if (r != -ETIMEDOUT)
@@ -434,7 +599,7 @@ int unet_dhcp_acquire(const struct unet_link *link, unsigned int timeout_s,
 	r = 0;
 
 out:
-	close(fd);
+	dhcp_close(&c);
 	return r;
 }
 
@@ -444,10 +609,11 @@ int unet_dhcp_renew(const struct unet_link *link,
 {
 	unsigned char msg[DHCP_MSG_MAX];
 	struct dhcp_reply ack;
+	struct dhcp_client c;
 	int64_t deadline = unet_mono_ms() + (int64_t)timeout_s * 1000;
 	size_t len;
 	uint32_t xid;
-	int fd, r;
+	int r;
 
 	if (link->mac_len != 6)
 		return -EINVAL;
@@ -455,8 +621,8 @@ int unet_dhcp_renew(const struct unet_link *link,
 		return -EINVAL;
 	if ((r = random_xid(&xid)) < 0)
 		return r;
-	if ((fd = open_client_socket(link)) < 0)
-		return fd;
+	if ((r = dhcp_open(link, &c)) < 0)
+		return r;
 
 	/* RENEWING state: unicast REQUEST with ciaddr set, no requested-IP. */
 	if ((r = build_msg(msg, sizeof(msg), link, xid, DHCPREQUEST,
@@ -466,11 +632,11 @@ int unet_dhcp_renew(const struct unet_link *link,
 	for (;;) {
 		int64_t step = unet_mono_ms() + DHCP_RESEND_MS;
 
-		if ((r = send_msg(fd, msg, len, cur->server_id)) < 0)
+		if ((r = send_msg(c.udp_fd, msg, len, cur->server_id)) < 0)
 			goto out;
 		if (step > deadline)
 			step = deadline;
-		r = wait_reply(fd, link, xid, DHCPACK, step, &ack);
+		r = wait_reply(&c, xid, DHCPACK, step, &ack);
 		if (r == 0)
 			break;
 		if (r != -ETIMEDOUT || unet_mono_ms() >= deadline)
@@ -489,6 +655,6 @@ int unet_dhcp_renew(const struct unet_link *link,
 	r = 0;
 
 out:
-	close(fd);
+	dhcp_close(&c);
 	return r;
 }

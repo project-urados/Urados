@@ -4,7 +4,12 @@
 # Runs inside a private user + network namespace (unshare -rn), so no host
 # interface, route, or file outside a temporary directory is touched. A veth
 # pair links the daemon's client interface (v0) to a fake peer (v1) that runs
-# DHCPv4 and DNS (tests/fake_net_peer.py).
+# DHCPv4, DNS, and IPv6 Router Advertisements (tests/fake_net_peer.py).
+#
+# No host route is added for the DHCP server: with strict reverse-path
+# filtering the kernel would drop a UDP OFFER, so passing this test proves
+# the AF_PACKET receive path in dhcp.c. The peer's link-local address is
+# used as the SLAAC router; its SLAAC address on v0 must be in 2001:db8:1::/64.
 #
 # Skips with status 0 when unprivileged network namespaces are unavailable.
 set -eu
@@ -46,9 +51,11 @@ fail() {
     done
     echo "--- client namespace" >&2
     ip -4 addr show dev v0 >&2 || true
+    ip -6 addr show dev v0 >&2 || true
     ip -4 route >&2 || true
+    ip -6 route >&2 || true
     echo "--- peer namespace" >&2
-    nsenter -t "${PEER_NS_PID:-1}" -n sh -c 'ip -4 addr show dev v1; ip -4 route' >&2 || true
+    nsenter -t "${PEER_NS_PID:-1}" -n sh -c 'ip -4 addr show dev v1; ip -6 addr show dev v1; ip -4 route; ip -6 route' >&2 || true
     exit 1
 }
 
@@ -84,6 +91,18 @@ no_addr()    { ! ip -4 addr show dev v0 | grep -F "inet " >/dev/null; }
 has_default() { ip -4 route show default dev v0 | grep -F "$1" >/dev/null; }
 no_default() { ! ip -4 route show default dev v0 | grep -F "default" >/dev/null; }
 
+# Succeeds when v0 has a non-link-local IPv6 address in $1/prefix.
+has_addr6() {
+    ip -6 addr show dev v0 | grep -F "inet6 $1" >/dev/null
+}
+has_default6() {
+    ip -6 route show default dev v0 2>/dev/null | grep -F "via $1" >/dev/null
+}
+no_default6() { ! ip -6 route show default dev v0 2>/dev/null | grep -F "default" >/dev/null; }
+no_global6() {
+    ! ip -6 addr show dev v0 | grep "inet6" | grep -v "fe80::" | grep -q .
+}
+
 start_netd() {
     : > "$NETD_LOG"
     "$NETD" --root "$WORK/root" -v >>"$NETD_LOG" 2>&1 &
@@ -111,11 +130,11 @@ PEER_NS_PID=$!
 sleep 0.2
 ip link set v1 netns "$PEER_NS_PID"
 nsenter -t "$PEER_NS_PID" -n sh -c 'ip link set lo up; ip addr add 10.99.0.1/24 dev v1; ip link set v1 up'
-# The client has no address until DHCP completes, so with strict reverse-path
-# filtering (rp_filter=2, not writable in this namespace) the kernel drops the
-# OFFER from 10.99.0.1 unless a route back to the server exists. A host route
-# on v0 supplies it; uinit-netd itself does not depend on this.
-ip route add 10.99.0.1/32 dev v0
+# Deliberately no host route to 10.99.0.1 on v0: the client must obtain its
+# lease over AF_PACKET with no route back to the server (rp_filter proof).
+ROUTER6=$(nsenter -t "$PEER_NS_PID" -n ip -6 addr show dev v1 |
+    awk '/inet6 fe80:/{print $2}' | cut -d/ -f1 | head -n1)
+[ -n "$ROUTER6" ] || fail "peer has no link-local IPv6 address"
 
 mkdir -p "$WORK/root/urados/etc/urados/network"
 mkdir -p "$WORK/root/run/network"
@@ -132,7 +151,7 @@ out=$(python3 "$TESTS/dns_query.py" 127.0.0.1 5353 example.test) ||
     fail "query with no upstream got no answer: $out"
 echo "$out" | grep -F "rcode=2" >/dev/null || fail "expected SERVFAIL without upstream: $out"
 
-# ---- DHCP acquisition ---------------------------------------------------
+# ---- DHCP acquisition (no rp_filter workaround) -------------------------
 # Pin the client to v0. "auto" would also consider v1, which is the peer's own
 # side of the pair in this namespace, so the client and server would collide.
 cat > "$WORK/root/urados/etc/urados/network/netd.conf" <<'EOF'
@@ -143,9 +162,18 @@ start_netd
 wait_for "lease 60 s" "$NETD_LOG" 20 || fail "DHCP did not complete"
 eventually 5 has_addr 10.99.0.50 || fail "address 10.99.0.50 not configured"
 eventually 5 has_default "via 10.99.0.1" || fail "default route via 10.99.0.1 missing"
+echo "ok: DHCP lease bound without any route to the server (AF_PACKET)"
+
+# ---- SLAAC IPv6 ---------------------------------------------------------
+# iproute2 prints the SLAAC address with an explicit zero group
+# (2001:db8:1:0:...), so match that form.
+eventually 15 has_addr6 "2001:db8:1:" || fail "SLAAC address in 2001:db8:1::/64 missing"
+eventually 5 has_default6 "$ROUTER6" || fail "IPv6 default route via $ROUTER6 missing"
+grep -F "nameserver 2001:db8:1::53" "$WORK/root/run/network/upstream-dns.conf" >/dev/null ||
+    fail "RDNSS server 2001:db8:1::53 not published"
 grep -F "nameserver 10.99.0.1" "$WORK/root/run/network/upstream-dns.conf" >/dev/null ||
     fail "upstream DNS not published"
-echo "ok: DHCP lease bound (address, default route, DNS)"
+echo "ok: SLAAC address, IPv6 default route and RDNSS published"
 
 # ---- DNS forwarding through resolved -----------------------------------
 out=$(python3 "$TESTS/dns_query.py" 127.0.0.1 5353 example.test) ||
@@ -167,39 +195,63 @@ echo "ok: lease renewed at T1"
 nsenter -t "$PEER_NS_PID" -n ip link set v1 down
 wait_for "carrier lost on v0" "$NETD_LOG" 10 || fail "carrier loss not detected"
 eventually 5 no_addr || fail "address not withdrawn on carrier loss"
+eventually 5 no_global6 || fail "SLAAC address not withdrawn on carrier loss"
+eventually 5 no_default6 || fail "IPv6 default route not withdrawn on carrier loss"
 nsenter -t "$PEER_NS_PID" -n ip link set v1 up
-# Withdrawal flushes the client's addresses, which also removes the server host
-# route added above. Restore it before DHCP restarts, or the OFFER is dropped.
-ip route replace 10.99.0.1/32 dev v0
 wait_for "DHCP REQUEST select 10.99.0.50" "$PEER_LOG" 30 ||
     fail "DHCP did not restart after carrier returned"
 eventually 15 has_addr 10.99.0.50 || fail "address not restored after carrier returned"
+eventually 15 has_addr6 "2001:db8:1:" || fail "SLAAC address not restored after carrier returned"
 echo "ok: carrier loss withdraws and recovery re-acquires"
 
 # ---- clean shutdown withdraws configuration ---------------------------
 stop_netd
 eventually 5 no_addr || fail "address left behind after SIGTERM"
 eventually 5 no_default || fail "default route left behind after SIGTERM"
+eventually 5 no_global6 || fail "SLAAC address left behind after SIGTERM"
+eventually 5 no_default6 || fail "IPv6 default route left behind after SIGTERM"
 [ ! -e "$WORK/root/run/network/upstream-dns.conf" ] ||
     fail "upstream DNS left behind after SIGTERM"
 echo "ok: SIGTERM withdraws address, route and DNS"
 
-# ---- static configuration -----------------------------------------------
+# ---- static IPv4 + static IPv6 ------------------------------------------
 cat > "$WORK/root/urados/etc/urados/network/netd.conf" <<'EOF'
 interface = v0
 method = static
 address = 10.99.0.60/24
 gateway = 10.99.0.1
+address6 = 2001:db8:1::60/64
+gateway6 = fe80::1
 dns = 10.99.0.1
+dns = 2001:db8:1::53
 EOF
 start_netd
 wait_for "10.99.0.60/24 via 10.99.0.1" "$NETD_LOG" 10 ||
     fail "static configuration not applied"
 eventually 5 has_addr 10.99.0.60 || fail "static address missing"
 eventually 5 has_default "via 10.99.0.1" || fail "static default route missing"
+eventually 5 has_addr6 "2001:db8:1::60" || fail "static IPv6 address missing"
+eventually 5 has_default6 "fe80::1" || fail "static IPv6 default route missing"
+grep -F "nameserver 2001:db8:1::53" "$WORK/root/run/network/upstream-dns.conf" >/dev/null ||
+    fail "static IPv6 DNS not published"
 stop_netd
 eventually 5 no_addr || fail "static address left behind"
-echo "ok: static configuration applied and withdrawn"
+eventually 5 no_global6 || fail "static IPv6 address left behind"
+echo "ok: static dual-stack configuration applied and withdrawn"
+
+# ---- ipv6 = off installs no SLAAC configuration -------------------------
+cat > "$WORK/root/urados/etc/urados/network/netd.conf" <<'EOF'
+interface = v0
+method = dhcp
+ipv6 = off
+EOF
+start_netd
+wait_for "lease 60 s" "$NETD_LOG" 20 || fail "DHCP (ipv6=off) did not complete"
+sleep 3
+no_global6 || fail "SLAAC address appeared with ipv6 = off"
+no_default6 || fail "IPv6 default route appeared with ipv6 = off"
+stop_netd
+echo "ok: ipv6 = off suppresses SLAAC"
 
 kill "$RES_PID" 2>/dev/null || true
 wait "$RES_PID" 2>/dev/null || true

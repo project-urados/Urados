@@ -376,3 +376,90 @@ int unet_nl_route_default4_del(struct unet_nl *nl, int index)
 		return rc;
 	return nl_transact(nl, &r, NULL, NULL);
 }
+
+/* ---- IPv6 addresses and default route ----------------------------------- */
+
+int unet_nl_addr_add6(struct unet_nl *nl, int index,
+		      const struct in6_addr *addr, int prefixlen)
+{
+	struct ifaddrmsg ifa;
+	struct nl_req r;
+	int rc;
+
+	if (prefixlen < 0 || prefixlen > 128)
+		return -EINVAL;
+	memset(&ifa, 0, sizeof(ifa));
+	ifa.ifa_family = AF_INET6;
+	ifa.ifa_prefixlen = (unsigned char)prefixlen;
+	ifa.ifa_scope = RT_SCOPE_UNIVERSE;
+	ifa.ifa_index = (unsigned int)index;
+	req_init(&r, RTM_NEWADDR, NLM_F_CREATE | NLM_F_REPLACE | NLM_F_ACK,
+		 &ifa, sizeof(ifa));
+	if ((rc = put_attr(&r, IFA_ADDRESS, addr, sizeof(*addr))) < 0)
+		return rc;
+	return nl_transact(nl, &r, NULL, NULL);
+}
+
+int unet_nl_addr_del6(struct unet_nl *nl, int index,
+		      const struct in6_addr *addr, int prefixlen)
+{
+	struct ifaddrmsg ifa;
+	struct nl_req r;
+	int rc;
+
+	if (prefixlen < 0 || prefixlen > 128)
+		return -EINVAL;
+	memset(&ifa, 0, sizeof(ifa));
+	ifa.ifa_family = AF_INET6;
+	ifa.ifa_prefixlen = (unsigned char)prefixlen;
+	ifa.ifa_index = (unsigned int)index;
+	req_init(&r, RTM_DELADDR, NLM_F_ACK, &ifa, sizeof(ifa));
+	if ((rc = put_attr(&r, IFA_ADDRESS, addr, sizeof(*addr))) < 0)
+		return rc;
+	rc = nl_transact(nl, &r, NULL, NULL);
+	return rc == -EADDRNOTAVAIL ? 0 : rc;
+}
+
+int unet_nl_route_default6(struct unet_nl *nl, int index, int has_gw,
+			   const struct in6_addr *gw, unsigned char proto)
+{
+	struct rtmsg rm;
+	struct nl_req r;
+	uint32_t oif = (uint32_t)index;
+	int rc;
+
+	memset(&rm, 0, sizeof(rm));
+	rm.rtm_family = AF_INET6;
+	rm.rtm_dst_len = 0;
+	rm.rtm_table = RT_TABLE_MAIN;
+	rm.rtm_protocol = proto;
+	rm.rtm_scope = has_gw ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
+	rm.rtm_type = RTN_UNICAST;
+	req_init(&r, RTM_NEWROUTE, NLM_F_CREATE | NLM_F_REPLACE | NLM_F_ACK,
+		 &rm, sizeof(rm));
+	if (has_gw &&
+	    (rc = put_attr(&r, RTA_GATEWAY, gw, sizeof(*gw))) < 0)
+		return rc;
+	if ((rc = put_attr(&r, RTA_OIF, &oif, sizeof(oif))) < 0)
+		return rc;
+	return nl_transact(nl, &r, NULL, NULL);
+}
+
+int unet_nl_route_default6_del(struct unet_nl *nl, int index)
+{
+	struct rtmsg rm;
+	struct nl_req r;
+	uint32_t oif = (uint32_t)index;
+	int rc;
+
+	memset(&rm, 0, sizeof(rm));
+	rm.rtm_family = AF_INET6;
+	rm.rtm_dst_len = 0;
+	rm.rtm_table = RT_TABLE_MAIN;
+	req_init(&r, RTM_DELROUTE, NLM_F_ACK, &rm, sizeof(rm));
+	rc = put_attr(&r, RTA_OIF, &oif, sizeof(oif));
+	if (rc < 0)
+		return rc;
+	rc = nl_transact(nl, &r, NULL, NULL);
+	return rc == -ESRCH ? 0 : rc;
+}

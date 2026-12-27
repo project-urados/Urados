@@ -38,7 +38,7 @@ write_conf() {
 
 # ---- uinit-netd: options ------------------------------------------------
 expect_status 0 "$NETD" --help;     expect_text "Usage: uinit-netd"
-expect_status 0 "$NETD" --version;  expect_text "uinit-netd 0.2.0"
+expect_status 0 "$NETD" --version;  expect_text "uinit-netd 0.3.0"
 expect_status 64 "$NETD" --bogus;   expect_text "Usage: uinit-netd"
 expect_status 64 "$NETD" --root;    expect_text "Usage"
 
@@ -47,6 +47,7 @@ root=$(mktemp -d "$TMP/empty.XXXX")
 expect_status 0 "$NETD" --root "$root" --check
 expect_text "method: dhcp"
 expect_text "interface: auto"
+expect_text "ipv6: auto"
 
 root=$(write_conf dhcp <<'EOF'
 # DHCP on a named link
@@ -82,6 +83,53 @@ EOF
 )
 expect_status 0 "$NETD" --root "$root" --check
 
+# Dual-stack static: IPv6 address/gateway plus mixed-family DNS.
+root=$(write_conf static6 <<'EOF'
+interface = auto
+method = static
+address = 192.0.2.10/24
+gateway = 192.0.2.1
+address6 = 2001:db8:1::10/64
+gateway6 = fe80::1
+dns = 192.0.2.53
+dns = 2001:db8:1::53
+dns = fe80::53%eth0
+EOF
+)
+expect_status 0 "$NETD" --root "$root" --check
+expect_text "address6: 2001:db8:1::10/64"
+expect_text "gateway6: fe80::1"
+expect_text "dns: 2001:db8:1::53"
+expect_text "dns: fe80::53%eth0"
+
+# IPv6 modes with DHCP.
+root=$(write_conf dhcp_ipv6_off <<'EOF'
+method = dhcp
+ipv6 = off
+EOF
+)
+expect_status 0 "$NETD" --root "$root" --check
+expect_text "ipv6: off"
+
+root=$(write_conf dhcp_ipv6_slaac <<'EOF'
+method = dhcp
+ipv6 = slaac
+EOF
+)
+expect_status 0 "$NETD" --root "$root" --check
+expect_text "ipv6: slaac"
+
+# Static IPv4 with SLAAC IPv6.
+root=$(write_conf static_slaac <<'EOF'
+method = static
+address = 10.0.0.1/24
+ipv6 = slaac
+dns = 10.0.0.2
+EOF
+)
+expect_status 0 "$NETD" --root "$root" --check
+expect_text "ipv6: slaac"
+
 # ---- uinit-netd: rejected configuration ---------------------------------
 bad() {
     label=$1; expected=$2; body=$3
@@ -100,6 +148,25 @@ dns = 10.0.0.2'
 bad bad_addr      "address must be"           'method = static
 address = 10.0.0.300/24
 dns = 10.0.0.2'
+bad bad_prefix6   "address6 must be"          'method = static
+address = 10.0.0.1/24
+address6 = 2001:db8::1/129
+dns = 10.0.0.2'
+bad bad_addr6     "address6 must be"          'method = static
+address = 10.0.0.1/24
+address6 = not-an-ip/64
+dns = 10.0.0.2'
+bad bad_gw6       "bad gateway6"              'method = static
+address = 10.0.0.1/24
+gateway6 = 10.0.0.1
+dns = 10.0.0.2'
+bad bad_ipv6      "ipv6 must be"              'ipv6 = always'
+bad static6_now6  "ipv6 = static requires"    'method = static
+address = 10.0.0.1/24
+ipv6 = static
+dns = 10.0.0.2'
+bad dhcp_addr6    "require method = static"   'method = dhcp
+address6 = 2001:db8::1/64'
 bad static_noaddr "requires address"          'method = static
 dns = 10.0.0.2'
 bad static_nodns  "requires at least one dns" 'method = static
@@ -120,9 +187,11 @@ dns = 10.0.0.5'
 
 # ---- uinit-resolved -----------------------------------------------------
 expect_status 0 "$RESOLVED" --help;    expect_text "Usage: uinit-resolved"
-expect_status 0 "$RESOLVED" --version; expect_text "uinit-resolved 0.2.0"
+expect_status 0 "$RESOLVED" --version; expect_text "uinit-resolved 0.3.0"
 expect_status 64 "$RESOLVED" --listen not-an-address
 expect_status 64 "$RESOLVED" --listen 127.0.0.1:0
+expect_status 64 "$RESOLVED" --listen [::1]:0
+expect_status 64 "$RESOLVED" --listen '[::1'
 expect_status 64 "$RESOLVED" --unknown
 
 root=$(mktemp -d "$TMP/res_empty.XXXX")
@@ -135,5 +204,19 @@ printf 'nameserver 192.0.2.53\n# comment\nnameserver 198.51.100.53\n' \
     > "$root/run/network/upstream-dns.conf"
 expect_status 0 "$RESOLVED" --root "$root" --check
 expect_text "upstream servers: 2"
+
+# IPv6 listen forms and scoped/link-local upstreams.
+expect_status 0 "$RESOLVED" --root "$root" --listen '[::1]:5353' --check
+expect_status 0 "$RESOLVED" --root "$root" --listen '::1' --check
+expect_status 0 "$RESOLVED" --root "$root" --listen '127.0.0.1:5353' --check
+
+root=$(mktemp -d "$TMP/res_v6.XXXX")
+mkdir -p "$root/run/network"
+printf 'nameserver fe80::1%%v0\nnameserver 2001:db8::53\nnameserver 10.99.0.1\n' \
+    > "$root/run/network/upstream-dns.conf"
+expect_status 0 "$RESOLVED" --root "$root" --check
+expect_text "upstream servers: 3"
+expect_text "upstream: fe80::1%v0"
+expect_text "upstream: 2001:db8::53"
 
 echo "network unit tests passed"

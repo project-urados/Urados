@@ -1,4 +1,5 @@
 # uinit network stack: uinit-netd (link/IPv4 manager) and uinit-resolved
+# uinit network stack: uinit-netd (link/IPv4+IPv6 manager) and uinit-resolved
 # (loopback DNS forwarder). See ../docs/NETWORK.md.
 
 CC      ?= cc
@@ -10,7 +11,7 @@ CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Iinclude
 BUILD  = build
 BINS   = $(BUILD)/uinit-netd $(BUILD)/uinit-resolved
 
-COMMON_SRC = src/util.c src/fs.c src/conf.c src/nl.c src/dhcp.c
+COMMON_SRC = src/util.c src/fs.c src/conf.c src/nl.c src/dhcp.c src/ipv6.c
 COMMON_OBJ = $(COMMON_SRC:src/%.c=$(BUILD)/%.o)
 
 HEADERS = include/uinit-net.h
