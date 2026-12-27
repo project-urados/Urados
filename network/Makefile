@@ -1,28 +1,43 @@
-# uinit network stack placeholders: uinit-netd and uinit-resolved.
-# These executables provide no network services yet; see ../docs/NETWORK.md.
+# uinit network stack: uinit-netd (link/IPv4 manager) and uinit-resolved
+# (loopback DNS forwarder). See ../docs/NETWORK.md.
 
 CC      ?= cc
 CFLAGS  ?= -O2 -g
 PREFIX  ?= /usr/local
 DESTDIR ?=
 
-CFLAGS += -std=c11 -Wall -Wextra -Werror
+CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Iinclude
 BUILD  = build
 BINS   = $(BUILD)/uinit-netd $(BUILD)/uinit-resolved
 
+COMMON_SRC = src/util.c src/fs.c src/conf.c src/nl.c src/dhcp.c
+COMMON_OBJ = $(COMMON_SRC:src/%.c=$(BUILD)/%.o)
+
+HEADERS = include/uinit-net.h
+
 all: $(BINS)
 
-$(BUILD)/uinit-netd: src/uinit-netd.c | $(BUILD)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+$(BUILD)/%.o: src/%.c $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(BUILD)/uinit-resolved: src/uinit-resolved.c | $(BUILD)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+$(BUILD)/uinit-netd: $(BUILD)/uinit-netd.o $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/uinit-resolved: $(BUILD)/uinit-resolved.o $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/uinit-netd.o: src/uinit-netd.c $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/uinit-resolved.o: src/uinit-resolved.c $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD):
 	mkdir -p $@
 
 test: all
-	sh tests/test_skeleton.sh
+	sh tests/test_units.sh
+	sh tests/test_e2e.sh
 
 install: all
 	install -d "$(DESTDIR)$(PREFIX)/bin"

@@ -1,4 +1,5 @@
-# Placeholder network services. They report not-implemented and exit until
-# network management and DNS resolution are implemented.
+# Network services. uinit-netd configures the link from
+# /urados/etc/urados/network/netd.conf (DHCP when absent); uinit-resolved
+# forwards DNS on loopback. Both are optional so boot continues on failure.
 optional spawn -- /urados/bin/uinit-netd
 optional spawn -- /urados/bin/uinit-resolved

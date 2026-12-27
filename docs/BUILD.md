@@ -4,7 +4,7 @@ The root build covers independently buildable native C components:
 
 - **Package manager (`pkg_mgr/`)** — builds `urpkg` and `urdev`.
 - **Uinit (`init/`)** — builds the `uinit` init system.
-- **Network stack (`network/`)** — builds placeholder `uinit-netd` and `uinit-resolved` executables; neither implements networking yet.
+- **Network stack (`network/`)** — builds `uinit-netd` (Ethernet/IPv4 manager) and `uinit-resolved` (loopback DNS forwarder).
 
 The repository also contains an independent service-management component:
 
@@ -32,8 +32,9 @@ Uinit additionally requires the util-linux `libblkid` development package (`blki
 `usysctl` requires the libxml2 development package (`libxml-2.0`). Its
 component Makefile is invoked by the root `make` targets.
 
-The network skeleton uses only the C standard library and has no external
-dependencies.
+The network component uses only the C standard library and Linux UAPI headers
+and has no external dependencies. Its end-to-end test needs unprivileged user
+and network namespaces (`unshare -rn`) and skips when they are unavailable.
 
 ### Debian or Ubuntu
 
@@ -97,7 +98,7 @@ make uinit -j2
 # Build only usysctl.
 make usysctl -j2
 
-# Build only the network skeleton commands.
+# Build only the network commands.
 make network -j2
 ```
 
@@ -151,8 +152,9 @@ under `pkg_mgr/build/test/root`; it does not intentionally modify the host's
 `/data` tree or account database. The `usysctl` suite uses private configuration
 and socket paths.
 
-The network skeleton smoke tests are included in `make test`; they check the
-placeholder CLI and its explicit not-implemented exit status. Run them alone
+The network tests are included in `make test`: option and configuration checks,
+plus an end-to-end run of both daemons against a fake DHCP/DNS peer inside a
+private network namespace. They never change host interfaces. Run them alone
 with `make -C network test`.
 
 ### Uinit

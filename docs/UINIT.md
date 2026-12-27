@@ -43,9 +43,9 @@ CHANNEL=stable
 The entry unit is `init.uinit`. A `run` statement can load another unit; relative paths are resolved from the directory of the unit containing the statement.
 
 The tracked example imports `units/network.uinit`, which optionally spawns the
-`uinit-netd` and `uinit-resolved` skeletons. They currently print a
-not-implemented message and exit; this example does not provide connectivity
-or DNS resolution. See [the network skeleton guide](NETWORK.md).
+`uinit-netd` and `uinit-resolved` services. `uinit-netd` configures a wired
+Ethernet link (DHCP, or static settings from `netd.conf`), and `uinit-resolved`
+forwards DNS on loopback. See [the network guide](NETWORK.md).
 
 ## Unit syntax
 

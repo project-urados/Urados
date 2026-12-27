@@ -1,7 +1,7 @@
 # Example service unit, run from init.uinit.
 log starting services
 
-# Include the intentionally non-functional network service placeholders.
+# Include the network services (uinit-netd and uinit-resolved).
 run network.uinit
 
 # Runs as the nobody account, with its own PID and no root privileges.
