@@ -17,11 +17,22 @@ FAIL=0
 R=""
 LOOP=""
 DISK=""
+KEEPER=""
+OBSERVER=""
+SWEEP_READY=0
+SWEEP_NAME=""
 
 ok()  { PASS=$((PASS + 1)); echo "  ok    $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; }
 
 cleanup() {
+    if [ -n "$KEEPER" ]; then
+        sudo -n kill -KILL "$KEEPER" 2>/dev/null || true
+    fi
+    if [ -n "$OBSERVER" ]; then
+        sudo -n kill -KILL "$OBSERVER" 2>/dev/null || true
+        wait "$OBSERVER" 2>/dev/null || true
+    fi
     # Unmount everything under the test directory, deepest first, then detach the loop device.
     findmnt -rn -o TARGET 2>/dev/null | grep -F "$T/" | sort -r |
         while read -r m; do sudo -n umount -l "$m" 2>/dev/null || true; done
@@ -568,6 +579,83 @@ shutdown_tool() {
     expect_eq "the shutdown tool runs inside uinit's namespace" 0 "$TOOL_RC"
 }
 
+# Keep the mount namespace alive after PID1 exits so its final mount table can
+# be checked from the test process.
+start_shutdown_mount_observer() {
+    SWEEP_NAME=$1
+    SWEEP_MNT="$T/$1 mount"
+    SWEEP_MNT_INFO=$(printf '%s' "$SWEEP_MNT" | sed 's/ /\\040/g')
+    SWEEP_READY=0
+    mkdir -p "$SWEEP_MNT"
+    if ! sudo -n nsenter -t "$PID1" -m -- mount -t tmpfs -o size=1m "uinit-$1" "$SWEEP_MNT"; then
+        bad "the $1 test mount is created in PID1's private namespace"
+        return
+    fi
+    rm -f "$T/$1-observer.pid"
+    sudo -n nsenter -t "$PID1" -m -- /bin/sh -c "echo \$\$ > '$T/$1-observer.pid'; exec /bin/sleep 300" \
+        >"$T/$1-observer.log" 2>&1 &
+    OBSERVER=$!
+    i=0
+    while [ ! -s "$T/$1-observer.pid" ] && [ "$i" -lt 30 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    KEEPER=$(cat "$T/$1-observer.pid" 2>/dev/null || true)
+    i=0
+    while [ -n "$KEEPER" ] && ! sudo -n grep -Fq " $SWEEP_MNT_INFO " "/proc/$KEEPER/mountinfo" 2>/dev/null && [ "$i" -lt 30 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if [ -n "$KEEPER" ] && sudo -n grep -Fq " $SWEEP_MNT_INFO " "/proc/$KEEPER/mountinfo" 2>/dev/null; then
+        ok "the $1 test mount is visible in the private namespace"
+        SWEEP_READY=1
+        sudo -n awk '$5 == "/" || $5 == "/dev" || $5 ~ /^\/dev\// || $5 == "/proc" || $5 ~ /^\/proc\// || $5 == "/sys" || $5 ~ /^\/sys\// || $5 == "/vendor" || $5 ~ /^\/vendor\// { print $5 }' \
+            "/proc/$KEEPER/mountinfo" >"$T/$1-protected-mounts.txt"
+        if grep -Fxq / "$T/$1-protected-mounts.txt" && grep -Fxq /proc "$T/$1-protected-mounts.txt"; then
+            ok "root and proc mounts are included in the protected baseline"
+        else
+            bad "root and proc mounts are included in the protected baseline"
+        fi
+    else
+        bad "the $1 test mount is visible in the private namespace"
+        if [ -n "$KEEPER" ]; then sudo -n kill -KILL "$KEEPER" 2>/dev/null || true; fi
+        sudo -n kill -KILL "$OBSERVER" 2>/dev/null || true
+        wait "$OBSERVER" 2>/dev/null || true
+        KEEPER=""
+        OBSERVER=""
+    fi
+}
+
+assert_shutdown_mount_cleanup() {
+    if [ "$SWEEP_READY" -ne 1 ]; then
+        bad "$1 (test mount observer was unavailable)"
+        return
+    fi
+    if sudo -n grep -Fq " $SWEEP_MNT_INFO " "/proc/$KEEPER/mountinfo"; then
+        bad "$1 (ordinary mount remains mounted)"
+    else
+        ok "$1 (ordinary mount was unmounted)"
+    fi
+    PROTECTED_COUNT=0
+    while IFS= read -r mountpoint; do
+        if sudo -n grep -Fq " $mountpoint " "/proc/$KEEPER/mountinfo"; then
+            PROTECTED_COUNT=$((PROTECTED_COUNT + 1))
+        else
+            bad "$1 (protected mount $mountpoint was removed)"
+        fi
+    done <"$T/$SWEEP_NAME-protected-mounts.txt"
+    if [ "$PROTECTED_COUNT" -gt 0 ]; then
+        ok "$1 (protected mountpoints were preserved)"
+    else
+        bad "$1 (no protected mountpoints were verified)"
+    fi
+    sudo -n kill -KILL "$KEEPER" 2>/dev/null || true
+    if [ -n "$OBSERVER" ]; then wait "$OBSERVER" 2>/dev/null || true; fi
+    KEEPER=""
+    OBSERVER=""
+    SWEEP_READY=0
+}
+
 stage poweroff
 put init.uinit <<'EOF'
 spawn -- /bin/sleep 300
@@ -594,6 +682,7 @@ expect_log "the power off request is logged" "power off requested"
 expect_log "the boot's spawned process gets SIGTERM" "sent SIGTERM to 1 boot process"
 expect_log "a failing shutdown unit is reported" "15-fail.uinit failed"
 expect_log "a failing shutdown unit makes the shutdown report errors" "finished with errors"
+expect_log "the final filesystem sweep runs after unit failures" "unmounting remaining filesystems"
 expect_log "the staged root does not call reboot" "staged root: not calling reboot"
 expect_eq "shutdown units run in name order and a failure does not stop them" "first
 second" "$(cat "$T/order.txt" 2>/dev/null)"
@@ -654,20 +743,23 @@ shut 10-slow.uinit <<'EOF'
 exec -- /bin/sleep 60
 EOF
 pid1_boot overrun booted
+start_shutdown_mount_observer overrun
 START=$(date +%s)
 shutdown_tool
 pid1_wait
 ELAPSED=$(( $(date +%s) - START ))
 cp "$T/overrun.log" "$T/last.log"
 expect_log "a shutdown that overruns is reported" "did not finish within 10 seconds"
+expect_log "the final filesystem sweep runs after a timeout" "unmounting remaining filesystems"
+assert_shutdown_mount_cleanup "the timeout cleanup preserves protected mountpoints"
 if [ "$ELAPSED" -ge 9 ] && [ "$ELAPSED" -le 13 ]; then
     ok "an overrunning shutdown ends uinit about 10 seconds after the request"
 else
     bad "an overrunning shutdown ends uinit about 10 seconds after the request (took ${ELAPSED}s)"
 fi
 
-# The shipped shutdown units, copied into a staged root. They run in a private
-# namespace, so their unmount step cannot affect the host.
+# The shipped shutdown units and PID1's final sweep run in a private namespace,
+# so the test unmounts cannot affect the host.
 stage shipped
 cp -r "$HERE/examples/root/urados/etc/urados/init/shutdown" "$R/urados/etc/urados/init/"
 put init.uinit <<'EOF'
@@ -675,6 +767,7 @@ spawn -- /bin/sleep 300
 log booted
 EOF
 pid1_boot shipped booted
+start_shutdown_mount_observer shipped
 START=$(date +%s)
 shutdown_tool
 pid1_wait
@@ -683,7 +776,9 @@ cp "$T/shipped.log" "$T/last.log"
 expect_eq "the shipped shutdown units finish with status 0 (staged)" 0 "$RC"
 expect_log "the shipped SIGTERM unit runs" "sending SIGTERM to all processes except PID 1"
 expect_log "the shipped wait unit runs" "waiting up to 5 seconds"
-expect_log "the shipped unmount unit syncs first" "syncing and unmounting file systems except /"
+expect_log "the shipped unmount unit syncs before PID1 cleanup" "syncing before Uinit unmounts remaining filesystems"
+expect_log "PID1 performs the final filesystem sweep" "unmounting remaining filesystems except /dev, /proc, /sys, /vendor, and /"
+assert_shutdown_mount_cleanup "the successful cleanup preserves protected mountpoints"
 expect_log "the boot's spawned process is stopped" "sent SIGTERM to 1 boot process"
 expect_no_log "the shipped units finish without errors" "finished with errors"
 if [ "$ELAPSED" -le 10 ]; then ok "the shipped shutdown finishes within 10 seconds"; else bad "the shipped shutdown finishes within 10 seconds (took ${ELAPSED}s)"; fi

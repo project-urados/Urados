@@ -13,7 +13,8 @@
  *
  * As PID 1, uinit never exits. Exiting PID 1 panics the kernel, so after the
  * boot it reaps orphaned processes until the shutdown tool asks for a shutdown.
- * Then it stops the boot's processes, runs the shutdown units, and calls
+ * Then it stops the boot's processes, runs the shutdown units, unmounts
+ * remaining filesystems except /, /dev, /proc, /sys, and /vendor, and calls
  * reboot(2). A staged root (--root) returns 0 instead of calling reboot(2).
  * See pid1.c.
  */

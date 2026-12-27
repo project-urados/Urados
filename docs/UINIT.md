@@ -141,24 +141,24 @@ shutdown [-p | -r]
 - `shutdown` or `shutdown -p` powers off.
 - `shutdown -r` reboots.
 
-The tool sends SIGUSR1 (power off) or SIGUSR2 (reboot) to PID 1 and returns at once. It refuses to run unless PID 1 is named `uinit`. Uinit then does the following, within 10 seconds in total:
+The tool sends SIGUSR1 (power off) or SIGUSR2 (reboot) to PID 1 and returns at once. It refuses to run unless PID 1 is named `uinit`. Uinit gives the shutdown units up to 10 seconds to finish, then performs the final cleanup:
 
 1. Stops the boot at its next statement or blocking command. A command still running is left for step 2.
 2. Sends SIGTERM to the processes that boot units started with `spawn`, or with `exec` when the boot was interrupted. Uinit signals no other process itself.
 3. Runs every `*.uinit` file in `/urados/etc/urados/init/shutdown/` in name order. A unit that fails is logged, and the next unit still runs.
-4. Calls `sync()` and then `reboot(2)`. If the shutdown units have not finished by the deadline, Uinit does not wait for them; the kernel's shutdown ends them.
+4. Calls `sync()`, then makes a best-effort pass to unmount remaining filesystems, and finally calls `reboot(2)`. This pass runs whether the units succeeded, failed, or timed out. A runner still active at the deadline is not awaited; the final filesystem cleanup runs before the reboot request.
 
 Uinit ignores SIGTERM as PID 1, so the shutdown units can send SIGTERM to every process without ending PID 1. The shipped units in `examples/root/urados/etc/urados/init/shutdown/` do this:
 
 ```text
 10-sigterm.uinit   SIGTERM to every process except PID 1, kernel threads, and the runner
 20-wait.uinit      up to 5 seconds for processes to exit on their own
-30-unmount.uinit   sync, then unmount every file system except /
+30-unmount.uinit   sync before PID1's final filesystem cleanup
 ```
 
-`30-unmount.uinit` runs `sync` before the first unmount. The root file system is never unmounted. The mount points come from `/proc/self/mounts`, and the deepest mounts are unmounted first. A mount that is busy gets a lazy unmount.
+`30-unmount.uinit` syncs early. After the units finish or time out, PID1 reads the mount table and unmounts remaining mountpoints deepest-first, preserving `/`, `/dev`, `/proc`, `/sys`, `/vendor`, and mounts below those paths. If a filesystem is busy, PID1 attempts a lazy detach; failures are logged and shutdown continues. PID1 opens the mount table before running the units so the final pass can still enumerate mounts if a unit unmounts `/proc`.
 
-A staged root (`--root`) never calls `reboot(2)`. Uinit returns 0 instead, so the shutdown can be tested without affecting the host.
+A staged root (`--root`) never calls `reboot(2)`. Uinit returns 0 instead. Because `--root` does not isolate mount operations, run staged shutdown tests in a private mount namespace to avoid affecting the host.
 
 ## Command-line options
 
