@@ -23,7 +23,7 @@
 #include <sys/types.h>
 
 /* Paths relative to the root (see unet_join_path). */
-#define UNET_CONF_REL       "urados/etc/urados/network/netd.conf"
+#define UNET_CONF_REL       "data/system/etc/network/netd.conf"
 #define UNET_RUN_DIR_REL    "run/network"
 /* Upstream DNS servers published by uinit-netd and read by uinit-resolved. */
 #define UNET_UPSTREAM_REL   "run/network/upstream-dns.conf"
