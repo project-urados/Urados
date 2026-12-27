@@ -152,7 +152,7 @@ Uinit ignores SIGTERM as PID 1, so the shutdown units can send SIGTERM to every 
 
 ```text
 10-sigterm.uinit   SIGTERM to every process except PID 1, kernel threads, and the runner
-20-wait.uinit      up to 5 seconds for processes to exit on their own
+20-wait.uinit      up to 3 seconds for processes to exit on their own
 30-unmount.uinit   sync before PID1's final filesystem cleanup
 ```
 

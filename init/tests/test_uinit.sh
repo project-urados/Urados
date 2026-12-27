@@ -775,7 +775,7 @@ ELAPSED=$(( $(date +%s) - START ))
 cp "$T/shipped.log" "$T/last.log"
 expect_eq "the shipped shutdown units finish with status 0 (staged)" 0 "$RC"
 expect_log "the shipped SIGTERM unit runs" "sending SIGTERM to all processes except PID 1"
-expect_log "the shipped wait unit runs" "waiting up to 5 seconds"
+expect_log "the shipped wait unit runs" "waiting up to 3 seconds"
 expect_log "the shipped unmount unit syncs before PID1 cleanup" "syncing before Uinit unmounts remaining filesystems"
 expect_log "PID1 performs the final filesystem sweep" "unmounting remaining filesystems except /dev, /proc, /sys, /vendor, and /"
 assert_shutdown_mount_cleanup "the successful cleanup preserves protected mountpoints"
