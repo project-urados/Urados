@@ -1,19 +1,26 @@
 # Uinit network stack
 
-The `network/` component provides two foreground services that Uinit starts
+The `network/` component provides foreground services that Uinit starts
 and supervises. They bring up dual-stack (IPv4 + IPv6) connectivity over a
-wired Ethernet link and forward DNS queries.
+wired Ethernet or wireless link and forward DNS queries.
 
-- `uinit-netd` selects an Ethernet link, waits for carrier, and configures
-  it. IPv4 comes from DHCPv4 or static settings; IPv6 comes from SLAAC
+- `uinit-netd` selects a link, waits for carrier, and configures it.
+  IPv4 comes from DHCPv4 or static settings; IPv6 comes from SLAAC
   (Router Advertisements with RDNSS) or static settings. It installs the
   addresses and default routes, and publishes the upstream DNS servers.
+- `uinit-wirelessd` owns wireless association: it drives the system
+  `wpa_supplicant` over its control interface and publishes association
+  state. See [the wireless guide](WIRELESS.md). Netd then configures the
+  wireless interface exactly like a wired one.
 - `uinit-resolved` is a loopback DNS forwarder. It listens on
   `127.0.0.53:53` by default and relays each query to the upstream servers
   that `uinit-netd` published (IPv4 or IPv6).
 
-Scope of this release: dual-stack, one active link at a time, Ethernet
-only. Wireless and DHCPv6 are not implemented.
+Scope of this release: dual-stack, one active link at a time. Wired
+Ethernet is handled by `uinit-netd` directly; wireless station mode is
+handled by `uinit-wirelessd` + external `wpa_supplicant` (see
+[WIRELESS.md](WIRELESS.md) for the license boundary). DHCPv6 is not
+implemented.
 
 ## Build and test
 
@@ -211,26 +218,31 @@ to six), DHCP options 119/15, and Router Advertisement DNSSL (option
 ## Uinit integration
 
 The tracked example imports `units/network.uinit`, which optionally spawns
-both daemons:
+all daemons (wireless first, so association can begin during boot; netd
+waits for carrier on the wireless interface):
 
 ```text
+optional spawn -- /urados/bin/uinit-wirelessd
 optional spawn -- /urados/bin/uinit-netd
 optional spawn -- /urados/bin/uinit-resolved
 ```
 
 Optional startup means that a missing binary or a configuration error does
-not stop the rest of the boot. Uinit does not restart either daemon. A
+not stop the rest of the boot. Uinit does not restart the daemons. A
 production image should add a supervisor or restart policy if it needs
 connectivity to recover from a crash.
 
 The example boot tree does not configure a real interface. Deploy a
-`netd.conf` that matches the target device before relying on these
-services.
+`netd.conf` (and, for wireless, a `wirelessd.conf` plus a system
+`wpa_supplicant` binary) that matches the target device before relying on
+these services. See [the wireless guide](WIRELESS.md).
 
 ## Known limitations
 
 - Only the first Ethernet link is used with `interface = auto`.
-- No DHCPv6 (stateful IPv6 addressing) or wireless support. SLAAC
+- No DHCPv6 (stateful IPv6 addressing). Wireless station mode is handled
+  by `uinit-wirelessd`; see [WIRELESS.md](WIRELESS.md) for its limits.
+  SLAAC
   addresses use modified EUI-64 interface identifiers;
   stable-privacy addresses (RFC 7217) are not implemented.
 - `uinit-resolved` handles one query at a time (no concurrent queries),

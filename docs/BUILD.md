@@ -4,7 +4,7 @@ The root build covers independently buildable native C components:
 
 - **Package manager (`pkg_mgr/`)** — builds `urpkg` and `urdev`.
 - **Uinit (`init/`)** — builds the `uinit` init system.
-- **Network stack (`network/`)** — builds `uinit-netd` (Ethernet/IPv4 manager) and `uinit-resolved` (loopback DNS forwarder).
+- **Network stack (`network/`)** — builds `uinit-netd` (link/IPv4+IPv6 manager), `uinit-resolved` (loopback DNS forwarder), `uinit-wirelessd` (wireless association via external `wpa_supplicant`), and `uinit-wlan-scan` (optional nl80211 scan helper; omit with `WITHOUT_LIBNL_SCAN=1`).
 
 The repository also contains an independent service-management component:
 
@@ -34,7 +34,11 @@ component Makefile is invoked by the root `make` targets.
 
 The network component uses the C standard library and Linux UAPI headers,
 plus OpenSSL `libcrypto`, which `uinit-resolved` links for DNSSEC
-signature verification (the same library `pkg_mgr` already uses). Its
+signature verification (the same library `pkg_mgr` already uses).
+`uinit-wirelessd` vendors only the BSD-3-Clause hostap `wpa_ctrl` client
+(see `network/THIRD-PARTY-LICENSES.md`); `uinit-wlan-scan` links libnl
+(LGPL-2.1) dynamically and is the only libnl consumer — static libnl
+linking is refused by the build. Its
 end-to-end test needs unprivileged user and network namespaces
 (`unshare -rn`) and skips when they are unavailable.
 
@@ -45,7 +49,7 @@ sudo apt update
 sudo apt install \
   build-essential pkg-config \
   libxml2-dev libzip-dev libcurl4-openssl-dev libssl-dev \
-  libblkid-dev
+  libblkid-dev libnl-3-dev libnl-genl-3-dev
 ```
 
 If you only need Uinit:
@@ -111,7 +115,7 @@ The output files are:
 | `make pkg_mgr` | `pkg_mgr/build/urpkg`, `pkg_mgr/build/urdev` |
 | `make uinit` | `init/build/uinit` |
 | `make usysctl` | `usysctl/build/usysctl` |
-| `make network` | `network/build/uinit-netd`, `network/build/uinit-resolved` |
+| `make network` | `network/build/uinit-netd`, `network/build/uinit-resolved`, `network/build/uinit-wirelessd`, `network/build/uinit-wlan-scan` |
 | `make` | all component binaries |
 
 The same commands can be run inside `pkg_mgr/` or `init/` when working on one
@@ -155,6 +159,7 @@ under `pkg_mgr/build/test/root`; it does not intentionally modify the host's
 and socket paths.
 
 The network tests are included in `make test`: option and configuration checks,
+plus wireless configuration checks and a fake-supplicant end-to-end run,
 plus an end-to-end run of both daemons against a fake DHCP/DNS peer inside a
 private network namespace. They never change host interfaces. Run them alone
 with `make -C network test`.
@@ -190,8 +195,10 @@ Override the destination when packaging a filesystem image:
 make install DESTDIR="$PWD/stage" PREFIX=/urados
 ```
 
-This creates `stage/urados/bin/urpkg`, `urdev`, `uinit-netd`, and
-`uinit-resolved`, along with the other installable utilities.
+This creates `stage/urados/bin/urpkg`, `urdev`, `uinit-netd`,
+`uinit-resolved`, `uinit-wirelessd`, and `uinit-wlan-scan`, along with the
+other installable utilities. Network license notices are installed to
+`share/doc/uinit-network/`.
 
 Uinit is a boot component and does not have a generic `make install` destination. Install it into the target image's intended PID 1 location as part of the image or initramfs integration, preserving the target system's ownership, mode, and boot configuration.
 

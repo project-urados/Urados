@@ -1,5 +1,8 @@
-# Network services. uinit-netd configures the link from
+# Network services. uinit-wirelessd associates the wireless link (when
+# wirelessd.conf and a wpa_supplicant binary are present; see
+# docs/WIRELESS.md); uinit-netd configures the link from
 # /urados/etc/urados/network/netd.conf (DHCP when absent); uinit-resolved
-# forwards DNS on loopback. Both are optional so boot continues on failure.
+# forwards DNS on loopback. All are optional so boot continues on failure.
+optional spawn -- /urados/bin/uinit-wirelessd
 optional spawn -- /urados/bin/uinit-netd
 optional spawn -- /urados/bin/uinit-resolved

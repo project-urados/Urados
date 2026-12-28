@@ -10,7 +10,7 @@ It provides system components and utilities, including the initial network stack
 - `pyappc` is a C-only Python 3 application compiler: it packs `py/` modules into a `.pyz` zipapp of `.py` source files, bundles `lib/`, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
-- `uinit-netd` configures one wired Ethernet link dual-stack (IPv4 via DHCP or static, IPv6 via SLAAC or static) and publishes its DNS servers. `uinit-resolved` is a loopback DNS forwarder for those servers. See [`docs/NETWORK.md`](docs/NETWORK.md).
+- `uinit-netd` configures one link dual-stack (IPv4 via DHCP or static, IPv6 via SLAAC or static) and publishes its DNS servers. `uinit-resolved` is a loopback DNS forwarder for those servers. `uinit-wirelessd` owns wireless association via an external `wpa_supplicant` (BSD boundary; libnl stays dynamic in the optional scan helper). See [`docs/NETWORK.md`](docs/NETWORK.md) and [`docs/WIRELESS.md`](docs/WIRELESS.md).
 - `usysctl` supervises configured system services and provides a local command-line control interface.
 
 A separate system-app class exists for administrator-approved components. System apps use a separate trust root and broader system command PATH, and run under a dedicated non-root account with their private group plus supplementary GID 0. This grants only ordinary root-group file permissions—not root's permission bypass—and the system app's own runtime tree remains root-owned and read/execute-only. They must be installed with `urpkg install --system`. See [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
@@ -62,13 +62,14 @@ A failed verification or extraction does not replace the previous complete runti
 | `init/examples/` | Example identity file and unit tree for `make -C init check-example`. |
 | `ipc/setup-ipc-user.sh` | Creates the optional group-owned IPC runtime directory. |
 | `usysctl/` | Independent XML-configured service supervisor and control client. |
-| `network/` | C sources for `uinit-netd` (link and dual-stack manager) and `uinit-resolved` (DNS forwarder). |
+| `network/` | C sources for `uinit-netd` (link and dual-stack manager), `uinit-resolved` (DNS forwarder), `uinit-wirelessd` (wireless association), and `uinit-wlan-scan` (optional nl80211 scan helper). |
 | `docs/APP-SANDBOX.md` | Detailed filesystem, permission, process, and migration model. |
 | `docs/CODE-SIGNING.md` | Publisher, CA operator, and device administrator signing workflow. |
 | `docs/BUILD.md` | Dependencies, build modes, tests, installation, and static Uinit linking. |
 | `docs/PACKAGE-MANAGER.md` | `urdev` and `urpkg` workflow, commands, package format, and trust setup. |
 | `docs/UINIT.md` | Uinit boot layout, unit syntax, options, tests, and integration checklist. |
 | `docs/NETWORK.md` | Network services: configuration, lifecycle, DNS forwarding, tests, and Uinit integration. |
+| `docs/WIRELESS.md` | Wireless services: `wirelessd.conf`, lifecycle, scan helper, license boundary, and testing. |
 
 ## Build requirements
 
@@ -80,7 +81,7 @@ make pkg_mgr -j2      # urpkg and urdev only
 make pyapp            # C-only PyApp compiler
 make uinit -j2        # Uinit only
 make usysctl -j2      # usysctl service supervisor and client only
-make network          # uinit-netd and uinit-resolved only
+make network          # uinit-netd, uinit-resolved, uinit-wirelessd, uinit-wlan-scan
 ```
 
 The resulting binaries are placed in:
@@ -92,6 +93,8 @@ The resulting binaries are placed in:
 - `usysctl/build/usysctl` — service supervisor and control client (built from `usysctl/`)
 - `network/build/uinit-netd` — network manager
 - `network/build/uinit-resolved` — DNS forwarder
+- `network/build/uinit-wirelessd` — wireless association manager
+- `network/build/uinit-wlan-scan` — wireless scan helper (dynamic libnl)
 
 To statically link one `pkg-config` library and its dependencies into Uinit only:
 

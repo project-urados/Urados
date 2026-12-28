@@ -8,7 +8,8 @@
 #   make usysctl      build only usysctl
 #   make sys-fw-manager
 #                     build only sys-fw-manager (firmware search path setter)
-#   make network      build the uinit-netd and uinit-resolved skeletons
+#   make network      build uinit-netd, uinit-resolved, uinit-wirelessd
+#                     and (unless WITHOUT_LIBNL_SCAN=1) uinit-wlan-scan
 #   make uinit STATIC_LIB=blkid
 #                     statically link Uinit's blkid library and dependencies
 #   make test         build, then run the end-to-end suite (needs passwordless
@@ -67,6 +68,14 @@ install: pkg_mgr usysctl sys-fw-manager network pyapp
 	install -m 0755 "$(SYSFW)/build/sys-fw-manager" "$(DESTDIR)$(PREFIX)/bin/sys-fw-manager"
 	install -m 0755 "$(NETWORK)/build/uinit-netd" "$(DESTDIR)$(PREFIX)/bin/uinit-netd"
 	install -m 0755 "$(NETWORK)/build/uinit-resolved" "$(DESTDIR)$(PREFIX)/bin/uinit-resolved"
+	install -m 0755 "$(NETWORK)/build/uinit-wirelessd" "$(DESTDIR)$(PREFIX)/bin/uinit-wirelessd"
+	if [ -f "$(NETWORK)/build/uinit-wlan-scan" ]; then \
+		install -m 0755 "$(NETWORK)/build/uinit-wlan-scan" "$(DESTDIR)$(PREFIX)/bin/uinit-wlan-scan"; \
+	fi
+	install -d "$(DESTDIR)$(PREFIX)/share/doc/uinit-network"
+	install -m 0644 "$(NETWORK)/third_party/BSD-3-Clause.txt" "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/"
+	install -m 0644 "$(NETWORK)/third_party/LGPL-2.1.txt" "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/"
+	install -m 0644 "$(NETWORK)/THIRD-PARTY-LICENSES.md" "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/"
 
 clean:
 	$(MAKE) -C $(PKG_MGR) clean
