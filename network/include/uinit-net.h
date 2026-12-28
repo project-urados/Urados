@@ -27,6 +27,8 @@
 #define UNET_RUN_DIR_REL    "run/network"
 /* Upstream DNS servers published by uinit-netd and read by uinit-resolved. */
 #define UNET_UPSTREAM_REL   "run/network/upstream-dns.conf"
+/* resolv.conf published by uinit-netd for stub-resolver clients. */
+#define UNET_RESOLV_REL     "etc/resolv.conf"
 
 /* Storage for DNS server lists (all families combined). netd.conf accepts
  * at most UNET_MAX_CONF_DNS entries; runtime lists (DHCP + RDNSS) may use
@@ -37,6 +39,9 @@
 #define UNET_CONF_MAX       16384
 #define UNET_LEASE_MIN_S    60
 #define UNET_LEASE_DEFAULT_S 3600
+/* DNS search domains (DHCP option 119, RA DNSSL, static config). */
+#define UNET_MAX_SEARCH     6
+#define UNET_DOMAIN_MAX     254
 
 /* sysexits-style status codes. */
 #define UNET_EX_USAGE       64
@@ -85,6 +90,8 @@ struct unet_config {
 	int ndns;
 	struct unet_addr dns[UNET_MAX_DNS];
 	unsigned int dhcp_timeout;	/* seconds per DHCP attempt */
+	int nsearch;
+	char search[UNET_MAX_SEARCH][UNET_DOMAIN_MAX + 1];
 };
 
 /* Full configuration applied to one link (from static config, a DHCPv4
@@ -105,6 +112,8 @@ struct unet_netcfg {
 	int has_server;			/* DHCP server identifier known */
 	struct in_addr server_id;
 	unsigned char proto;		/* rtnetlink protocol for the default routes */
+	int nsearch;
+	char search[UNET_MAX_SEARCH][UNET_DOMAIN_MAX + 1];
 };
 
 /* IPv6 configuration learned from Router Advertisements. */
@@ -116,6 +125,8 @@ struct unet_v6cfg {
 	struct in6_addr gateway;
 	int ndns;
 	struct unet_addr dns[UNET_MAX_DNS];
+	int nsearch;
+	char search[UNET_MAX_SEARCH][UNET_DOMAIN_MAX + 1];
 	int64_t expire_ms;		/* when the address stops being preferred */
 };
 
@@ -162,6 +173,8 @@ int unet_parse_ip(const char *s, struct unet_addr *out);
 /* Formats an address without scope. Returns buf. */
 char *unet_addr_to_str(const struct unet_addr *a, char *buf, size_t size);
 int unet_parse_resolv(const char *text, struct unet_addr *dns, int max);
+/* Validates a DNS domain name (labels of letters/digits/hyphen). */
+int unet_valid_domain(const char *s);
 
 /* nl.c - rtnetlink helpers. Return 0 or a negative errno. */
 struct unet_nl;

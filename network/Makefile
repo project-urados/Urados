@@ -11,6 +11,11 @@ CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Iinclude
 BUILD  = build
 BINS   = $(BUILD)/uinit-netd $(BUILD)/uinit-resolved
 
+# uinit-resolved uses OpenSSL libcrypto for DNSSEC verification.
+PKG_CONFIG ?= pkg-config
+CRYPTO_CFLAGS := $(shell $(PKG_CONFIG) --cflags libcrypto 2>/dev/null)
+CRYPTO_LDLIBS := $(shell $(PKG_CONFIG) --libs libcrypto 2>/dev/null || echo -lcrypto)
+
 COMMON_SRC = src/util.c src/fs.c src/conf.c src/nl.c src/dhcp.c src/ipv6.c
 COMMON_OBJ = $(COMMON_SRC:src/%.c=$(BUILD)/%.o)
 
@@ -25,13 +30,13 @@ $(BUILD)/uinit-netd: $(BUILD)/uinit-netd.o $(COMMON_OBJ)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(BUILD)/uinit-resolved: $(BUILD)/uinit-resolved.o $(COMMON_OBJ)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(CRYPTO_LDLIBS)
 
 $(BUILD)/uinit-netd.o: src/uinit-netd.c $(HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(BUILD)/uinit-resolved.o: src/uinit-resolved.c $(HEADERS) | $(BUILD)
-	$(CC) $(CFLAGS) -c -o $@ $<
+$(BUILD)/uinit-resolved.o: src/uinit-resolved.c src/root-anchor.h $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) $(CRYPTO_CFLAGS) -c -o $@ $<
 
 $(BUILD):
 	mkdir -p $@

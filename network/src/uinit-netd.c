@@ -53,6 +53,8 @@ struct netd {
 	char root[UNET_PATH_MAX];
 	char upstream_path[UNET_PATH_MAX];
 	char run_dir[UNET_PATH_MAX];
+	char resolv_path[UNET_PATH_MAX];
+	char flush_path[UNET_PATH_MAX];
 
 	/* Current link and applied configuration. */
 	struct unet_link link;
@@ -128,6 +130,8 @@ static void print_config(const struct unet_config *c)
 		unet_addr_to_str(&c->dns[i], buf, sizeof(buf));
 		printf("dns: %s\n", buf);
 	}
+	for (i = 0; i < c->nsearch; i++)
+		printf("search: %s\n", c->search[i]);
 	printf("dhcp_timeout: %u\n", c->dhcp_timeout);
 }
 
@@ -225,6 +229,72 @@ static void write_upstream(struct netd *d)
 		unet_log("warning: cannot write %s", d->upstream_path);
 }
 
+/* Publishes /etc/resolv.conf for stub-resolver clients: the loopback
+ * resolver first (so caching and DNSSEC validation apply), then the
+ * upstream servers directly as a fallback if the resolver is down, plus
+ * any search domains. Only written when DNS servers exist; removed on
+ * withdrawal. The parent directory is created best-effort. */
+static void write_resolv_conf(struct netd *d)
+{
+	char text[UNET_CONF_MAX];
+	char dir[UNET_PATH_MAX];
+	size_t off = 0;
+	int i;
+
+	if (d->net.ndns == 0)
+		return;
+	off += (size_t)snprintf(text + off, sizeof(text) - off,
+				"# Written by uinit-netd; do not edit.\n");
+	if (d->net.nsearch > 0) {
+		off += (size_t)snprintf(text + off, sizeof(text) - off, "search");
+		for (i = 0; i < d->net.nsearch; i++)
+			off += (size_t)snprintf(text + off, sizeof(text) - off,
+						" %s", d->net.search[i]);
+		off += (size_t)snprintf(text + off, sizeof(text) - off, "\n");
+	}
+	off += (size_t)snprintf(text + off, sizeof(text) - off,
+				"nameserver 127.0.0.53\n");
+	for (i = 0; i < d->net.ndns; i++) {
+		char a[INET6_ADDRSTRLEN + IFNAMSIZ + 2];
+
+		unet_addr_to_str(&d->net.dns[i], a, sizeof(a));
+		off += (size_t)snprintf(text + off, sizeof(text) - off,
+					"nameserver %s\n", a);
+	}
+	off += (size_t)snprintf(text + off, sizeof(text) - off,
+				"options edns0\n");
+	snprintf(dir, sizeof(dir), "%s", d->resolv_path);
+	{
+		char *slash = strrchr(dir, '/');
+
+		if (slash)
+			*slash = '\0';
+		unet_mkdirs(dir, 0755);
+	}
+	if (unet_write_file_atomic(d->resolv_path, text, off, 0644) < 0)
+		unet_log("warning: cannot write %s", d->resolv_path);
+}
+
+/* Asks uinit-resolved to drop its cache. The resolver polls for this
+ * file (mtime change) and flushes without needing a signal channel. */
+static void flush_resolver_cache(struct netd *d)
+{
+	char run_dir[UNET_PATH_MAX];
+	const char *s = "flush\n";
+
+	snprintf(run_dir, sizeof(run_dir), "%s", d->flush_path);
+	{
+		char *slash = strrchr(run_dir, '/');
+
+		if (slash)
+			*slash = '\0';
+		unet_mkdirs(run_dir, 0755);
+	}
+	if (unet_write_file_atomic(d->flush_path, s, strlen(s), 0644) < 0 &&
+	    d->verbose)
+		unet_log("warning: cannot write %s", d->flush_path);
+}
+
 /*
  * Withdraws published DNS and removes the addresses and default routes
  * this daemon installed. Only the managed IPv6 address is deleted (a
@@ -237,6 +307,7 @@ static void withdraw(struct netd *d)
 	if (!d->have_link)
 		return;
 	unet_remove_file(d->upstream_path);
+	unet_remove_file(d->resolv_path);
 	unet_nl_route_default4_del(d->nl, d->link.index);
 	unet_nl_route_default6_del(d->nl, d->link.index);
 	unet_nl_addr_flush4(d->nl, d->link.index);
@@ -269,6 +340,16 @@ static void compose_netcfg(struct netd *d, struct unet_netcfg *out)
 		out->gateway6 = d->v6.gateway;
 		for (i = 0; i < d->v6.ndns && out->ndns < UNET_MAX_DNS; i++)
 			out->dns[out->ndns++] = d->v6.dns[i];
+		for (i = 0; i < d->v6.nsearch && out->nsearch < UNET_MAX_SEARCH; i++) {
+			int dup = 0, k;
+
+			for (k = 0; k < out->nsearch; k++)
+				if (!strcmp(out->search[k], d->v6.search[i]))
+					dup = 1;
+			if (!dup)
+				snprintf(out->search[out->nsearch++],
+					 sizeof(out->search[0]), "%s", d->v6.search[i]);
+		}
 	}
 }
 
@@ -300,6 +381,8 @@ static int apply(struct netd *d, const struct unet_netcfg *cfg)
 
 	d->net = *cfg;
 	write_upstream(d);
+	write_resolv_conf(d);
+	flush_resolver_cache(d);
 
 	if (cfg->has_address) {
 		inet_ntop(AF_INET, &cfg->address, a, sizeof(a));
@@ -653,7 +736,11 @@ int main(int argc, char **argv)
 	if (unet_join_path(d.upstream_path, sizeof(d.upstream_path), d.root,
 			   UNET_UPSTREAM_REL) < 0 ||
 	    unet_join_path(d.run_dir, sizeof(d.run_dir), d.root,
-			   UNET_RUN_DIR_REL) < 0) {
+			   UNET_RUN_DIR_REL) < 0 ||
+	    unet_join_path(d.resolv_path, sizeof(d.resolv_path), d.root,
+			   UNET_RESOLV_REL) < 0 ||
+	    unet_join_path(d.flush_path, sizeof(d.flush_path), d.root,
+			   "run/network/cache-flush") < 0) {
 		unet_log("root path too long");
 		return UNET_EX_CONFIG;
 	}

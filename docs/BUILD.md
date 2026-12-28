@@ -32,9 +32,11 @@ Uinit additionally requires the util-linux `libblkid` development package (`blki
 `usysctl` requires the libxml2 development package (`libxml-2.0`). Its
 component Makefile is invoked by the root `make` targets.
 
-The network component uses only the C standard library and Linux UAPI headers
-and has no external dependencies. Its end-to-end test needs unprivileged user
-and network namespaces (`unshare -rn`) and skips when they are unavailable.
+The network component uses the C standard library and Linux UAPI headers,
+plus OpenSSL `libcrypto`, which `uinit-resolved` links for DNSSEC
+signature verification (the same library `pkg_mgr` already uses). Its
+end-to-end test needs unprivileged user and network namespaces
+(`unshare -rn`) and skips when they are unavailable.
 
 ### Debian or Ubuntu
 

@@ -40,6 +40,7 @@
 #define IPV6_MULTICAST_RA   0xff02
 #define ND_OPT_PREFIX       3
 #define ND_OPT_RDNSS        25
+#define ND_OPT_DNSSL        31
 #define RA_MIN_LEN          16	/* sizeof(struct nd_router_advert) */
 #define RS_SEND_INTERVAL_MS 4000
 #define RA_MAX_AGE_MS       1800000	/* poll cap: notice expiry within 30 min */
@@ -338,6 +339,51 @@ static int ra_handle(struct unet_ra *ra, const struct in6_addr *src,
 					memset(a, 0, sizeof(*a));
 					a->family = AF_INET6;
 					memcpy(&a->addr.v6, msg + off + k, 16);
+				}
+			}
+		} else if (type == ND_OPT_DNSSL && olen >= 16) {
+			/* RFC 8106 DNSSL: type, length, reserved(2), lifetime,
+			 * then one or more uncompressed domain names. */
+			uint32_t life = be32(msg + off + 4);
+			size_t pos = off + 8, end = off + olen;
+
+			if (life > 0) {
+				while (pos < end && msg[pos] != 0 &&
+				       cfg.nsearch < UNET_MAX_SEARCH) {
+					char name[UNET_DOMAIN_MAX + 1];
+					size_t o = 0;
+					int bad = 0;
+
+					while (pos < end && msg[pos] != 0) {
+						unsigned char lab = msg[pos++];
+
+						if (lab > 63 || pos + lab > end) {
+							bad = 1;
+							break;
+						}
+						if (o) {
+							if (o + 1 >= sizeof(name)) {
+								bad = 1;
+								break;
+							}
+							name[o++] = '.';
+						}
+						if (o + lab >= sizeof(name)) {
+							bad = 1;
+							break;
+						}
+						memcpy(name + o, msg + pos, lab);
+						o += lab;
+						pos += lab;
+					}
+					if (pos < end && msg[pos] == 0)
+						pos++;
+					if (bad || o == 0)
+						break;
+					name[o] = '\0';
+					if (unet_valid_domain(name) == 0)
+						snprintf(cfg.search[cfg.nsearch++],
+							 sizeof(cfg.search[0]), "%s", name);
 				}
 			}
 		}

@@ -31,8 +31,8 @@ expect_text() {
 # write_conf NAME < contents — writes a netd.conf under $TMP/NAME.
 write_conf() {
     dir="$TMP/$1"
-    mkdir -p "$dir/urados/etc/urados/network"
-    cat > "$dir/urados/etc/urados/network/netd.conf"
+    mkdir -p "$dir/data/system/etc/network"
+    cat > "$dir/data/system/etc/network/netd.conf"
     echo "$dir"
 }
 
@@ -82,6 +82,20 @@ dns = 10.1.0.1
 EOF
 )
 expect_status 0 "$NETD" --root "$root" --check
+
+# Search domains: space-separated list and single-domain form.
+root=$(write_conf search <<'EOF'
+method = static
+address = 10.0.0.1/24
+dns = 10.0.0.2
+search = corp.example example.org
+domain = internal.example
+EOF
+)
+expect_status 0 "$NETD" --root "$root" --check
+expect_text "search: corp.example"
+expect_text "search: example.org"
+expect_text "search: internal.example"
 
 # Dual-stack static: IPv6 address/gateway plus mixed-family DNS.
 root=$(write_conf static6 <<'EOF'
@@ -184,19 +198,33 @@ dns = 10.0.0.2
 dns = 10.0.0.3
 dns = 10.0.0.4
 dns = 10.0.0.5'
+bad bad_search    "bad search domain"         'method = static
+address = 10.0.0.1/24
+dns = 10.0.0.2
+search = -bad.example'
+bad search_many   "too many search domains"   'method = static
+address = 10.0.0.1/24
+dns = 10.0.0.2
+search = a.example b.example c.example d.example e.example f.example g.example'
 
 # ---- uinit-resolved -----------------------------------------------------
 expect_status 0 "$RESOLVED" --help;    expect_text "Usage: uinit-resolved"
-expect_status 0 "$RESOLVED" --version; expect_text "uinit-resolved 0.3.0"
+expect_status 0 "$RESOLVED" --version; expect_text "uinit-resolved 0.4.0"
 expect_status 64 "$RESOLVED" --listen not-an-address
 expect_status 64 "$RESOLVED" --listen 127.0.0.1:0
 expect_status 64 "$RESOLVED" --listen [::1]:0
 expect_status 64 "$RESOLVED" --listen '[::1'
 expect_status 64 "$RESOLVED" --unknown
+expect_status 64 "$RESOLVED" --dnssec=bogus
+expect_status 64 "$RESOLVED" --cache-size=-1
+expect_status 64 "$RESOLVED" --cache-size=99999
+expect_status 64 "$RESOLVED" --cache-size=abc
 
 root=$(mktemp -d "$TMP/res_empty.XXXX")
 expect_status 0 "$RESOLVED" --root "$root" --check
 expect_text "upstream servers: 0"
+expect_text "cache-size: 1024"
+expect_text "dnssec: opportunistic"
 
 root=$(mktemp -d "$TMP/res_two.XXXX")
 mkdir -p "$root/run/network"
@@ -204,6 +232,20 @@ printf 'nameserver 192.0.2.53\n# comment\nnameserver 198.51.100.53\n' \
     > "$root/run/network/upstream-dns.conf"
 expect_status 0 "$RESOLVED" --root "$root" --check
 expect_text "upstream servers: 2"
+
+# Cache and DNSSEC options are reported by --check.
+expect_status 0 "$RESOLVED" --root "$root" --cache-size=0 --check
+expect_text "cache-size: 0"
+expect_status 0 "$RESOLVED" --root "$root" --no-cache --check
+expect_text "cache-size: 0"
+expect_status 0 "$RESOLVED" --root "$root" --cache-size 256 --check
+expect_text "cache-size: 256"
+expect_status 0 "$RESOLVED" --root "$root" --dnssec=off --check
+expect_text "dnssec: off"
+expect_status 0 "$RESOLVED" --root "$root" --no-dnssec --check
+expect_text "dnssec: off"
+expect_status 0 "$RESOLVED" --root "$root" --dnssec validate --check
+expect_text "dnssec: validate"
 
 # IPv6 listen forms and scoped/link-local upstreams.
 expect_status 0 "$RESOLVED" --root "$root" --listen '[::1]:5353' --check

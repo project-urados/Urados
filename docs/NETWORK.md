@@ -13,8 +13,7 @@ wired Ethernet link and forward DNS queries.
   that `uinit-netd` published (IPv4 or IPv6).
 
 Scope of this release: dual-stack, one active link at a time, Ethernet
-only. Wireless, DHCPv6, DNSSEC, TCP DNS, DNS caching, and resolv.conf
-management are not implemented.
+only. Wireless and DHCPv6 are not implemented.
 
 ## Build and test
 
@@ -148,14 +147,20 @@ the UDP socket.
 | Path (below `--root`) | Written by | Contents |
 | --- | --- | --- |
 | `run/network/upstream-dns.conf` | `uinit-netd` | `nameserver ADDR` lines for the current configuration |
+| `etc/resolv.conf` | `uinit-netd` | The loopback stub `127.0.0.53` first, then the current upstreams, plus any search domains |
+| `run/network/cache-flush` | `uinit-netd` | Touched on every configuration apply; `uinit-resolved` watches it to drop its cache and validated-zone state |
 
-The file is removed on startup (a previous run's DNS list must not
-outlive its configuration) and on withdrawal.
+The files are removed on startup (a previous run's DNS list must not
+outlive its configuration) and on withdrawal. `resolv.conf` is a
+compatibility fallback for applications that read it directly; the
+stub resolver at `127.0.0.53` is the validated path.
 
 ## DNS forwarding: `uinit-resolved`
 
 ```sh
 uinit-resolved [--root DIR] [--listen ADDR[:PORT]] [--check] [-v]
+               [--cache-size N | --no-cache]
+               [--dnssec=off|opportunistic|validate | --no-dnssec | --validate]
 ```
 
 - Default listen address: `127.0.0.53:53`. Binding port 53 requires root
@@ -165,14 +170,39 @@ uinit-resolved [--root DIR] [--listen ADDR[:PORT]] [--check] [-v]
   `uinit-netd` takes effect without restarting `uinit-resolved`. Upstreams
   may be IPv4 or IPv6; link-local IPv6 upstreams are reached through the
   interface named in their `%scope` suffix.
-- Each query is sent to the upstream servers in order. A server that does
-  not answer within 2 seconds is skipped. The first reply whose
-  transaction ID matches and whose QR bit is set is returned to the
-  client.
+- Queries are forwarded upstream over UDP with EDNS0 (advertised size
+  1232) and a fresh random transaction ID. A truncated (TC) response is
+  retried over TCP. A server that does not answer within 2 seconds is
+  skipped (one retry after 700 ms per server). The first usable reply
+  is returned to the client, reshaped to the client's EDNS settings:
+  the AD bit is set only for validated answers when the client sent
+  DO=1, and oversized replies are truncated with TC.
+- Responses are cached (default 1024 entries; `--cache-size N` for
+  0–8192, `--no-cache` to disable). Positive TTLs are capped at 86400 s
+  and negative answers (via the SOA minimum) at 3600 s. The cache is
+  flushed when the upstream set changes or when `uinit-netd` touches
+  `run/network/cache-flush`.
+- DNSSEC validation (default `opportunistic`):
+  - `off` — no validation; upstream queries do not set DO.
+  - `opportunistic` — validation is attempted; answers that verify get
+    the AD bit, cryptographically bogus answers get `SERVFAIL`, and
+    answers that cannot be validated (unsigned zone, or data the
+    upstream stripped) are served without AD.
+  - `validate` — like `opportunistic`, but answers that cannot be
+    validated get `SERVFAIL` instead of being served.
+
+  Validation walks the chain from the IANA root trust anchors
+  (`network/src/root-anchor.h`) through DS/DNSKEY/RRSIG for each label,
+  supporting RSA/SHA-1, RSA/SHA-256, RSA/SHA-512, ECDSA P-256/P-384 and
+  Ed25519. Clients that set CD skip validation and never receive AD.
 - When no upstream answers, or none is configured, the client receives a
   `SERVFAIL` that echoes its question.
-- Queries are handled one at a time. The service is UDP only and has no
-  cache.
+- Queries are handled one at a time.
+
+Search domains come from `netd.conf` (`search = a b`, `domain = x`, up
+to six), DHCP options 119/15, and Router Advertisement DNSSL (option
+31). They are merged and deduplicated by `uinit-netd` and published in
+`resolv.conf`.
 
 ## Uinit integration
 
@@ -196,10 +226,18 @@ services.
 ## Known limitations
 
 - Only the first Ethernet link is used with `interface = auto`.
-- No DHCPv6 (stateful IPv6 addressing), wireless, DNSSEC, TCP DNS, or DNS
-  caching. SLAAC addresses use modified EUI-64 interface identifiers;
+- No DHCPv6 (stateful IPv6 addressing) or wireless support. SLAAC
+  addresses use modified EUI-64 interface identifiers;
   stable-privacy addresses (RFC 7217) are not implemented.
-- `uinit-resolved` handles one query at a time and has no cache.
+- `uinit-resolved` handles one query at a time (no concurrent queries),
+  so a slow upstream delays other clients' lookups.
+- Negative DNSSEC proofs (NSEC/NSEC3) are not validated: NXDOMAIN and
+  NODATA answers are served without AD unless the zone itself is bogus.
+- RRSIG records are passed through to clients that did not send DO=1;
+  they are not stripped (this can only waste space, and oversized
+  replies are still truncated correctly).
+- Applications that read `/etc/resolv.conf` directly bypass the
+  validating stub when they use the fallback upstream entries.
 
 ## Privilege model
 

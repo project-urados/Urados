@@ -113,6 +113,20 @@ def serve_dns(sock):
         qname_end += query[qname_end] + 1
     name = query[12:qname_end].replace(b"\x03", b".")
     note(f"DNS query {name!r} from {peer[0]}")
+    qtype = struct.unpack("!H", query[qname_end + 1:qname_end + 3])[0] \
+        if len(query) >= qname_end + 3 else 0
+    if qtype == 1:                                  # A: one real answer, TTL 300
+        qend = qname_end + 5
+        resp = bytearray(query[:qend])
+        flags = struct.unpack("!H", query[2:4])[0]
+        flags = (flags | 0x8000 | 0x0080) & ~0x000F   # QR, RA, NOERROR
+        resp[2:4] = struct.pack("!H", flags)
+        struct.pack_into("!H", resp, 6, 1)          # ANCOUNT
+        struct.pack_into("!H", resp, 10, 0)         # ARCOUNT (drop query OPT)
+        resp += b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 300, 4)
+        resp += socket.inet_aton("1.2.3.4")
+        sock.sendto(bytes(resp), peer)
+        return
     resp = bytearray(query)
     flags = struct.unpack("!H", query[2:4])[0]
     flags = (flags | 0x8000 | 0x0080) & ~0x000F   # QR, RA, NOERROR

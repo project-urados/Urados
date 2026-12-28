@@ -26,6 +26,7 @@
 #include <netinet/udp.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -61,6 +62,8 @@
 #define OPT_T1              58
 #define OPT_T2              59
 #define OPT_CLIENT_ID       61
+#define OPT_DOMAIN_SEARCH   119
+#define OPT_DOMAIN_NAME     15
 #define OPT_END             255
 
 #ifndef RTPROT_DHCP
@@ -83,6 +86,8 @@ struct dhcp_reply {
 	uint32_t t1;
 	int has_server;
 	struct in_addr server_id;
+	int nsearch;
+	char search[UNET_MAX_SEARCH][UNET_DOMAIN_MAX + 1];
 };
 
 struct dhcp_client {
@@ -122,7 +127,8 @@ static int build_msg(unsigned char *buf, size_t size, const struct unet_link *li
 		     size_t *out_len)
 {
 	static const unsigned char params[] = { OPT_SUBNET, OPT_ROUTER, OPT_DNS,
-						OPT_LEASE, OPT_T1, OPT_T2 };
+						OPT_LEASE, OPT_T1, OPT_T2,
+						OPT_DOMAIN_SEARCH, OPT_DOMAIN_NAME };
 	unsigned char client_id[7];
 	uint8_t t = (uint8_t)type;
 	size_t off = DHCP_FIXED_LEN;
@@ -250,6 +256,80 @@ static int send_msg(int fd, const unsigned char *msg, size_t len,
 	return 0;
 }
 
+/* Decodes one domain from a DHCP domain-search value (RFC 3397): labels
+ * and compression pointers (0xC0..) into earlier bytes of the same value.
+ * Appends the dotted name (no trailing dot) to out. Returns bytes consumed
+ * in the top-level stream, or -1 on malformed input. */
+static int decode_search_domain(const unsigned char *v, size_t vlen,
+				size_t off, char *out, size_t outsize)
+{
+	size_t pos = off, olen = 0, jumps = 0;
+	size_t o = 0;
+
+	for (;;) {
+		unsigned char lab;
+
+		if (pos >= vlen)
+			return -1;
+		lab = v[pos];
+		if (lab == 0) {
+			pos++;
+			break;
+		}
+		if ((lab & 0xc0) == 0xc0) {
+			size_t target;
+
+			if (pos + 1 >= vlen)
+				return -1;
+			target = ((size_t)(lab & 0x3f) << 8) | v[pos + 1];
+			if (target >= off || ++jumps > 8)
+				return -1;
+			if (olen == 0)
+				olen = pos + 2 - off;
+			pos = target;
+			continue;
+		}
+		if (lab > 63 || pos + 1 + lab > vlen)
+			return -1;
+		if (o) {
+			if (o + 1 >= outsize)
+				return -1;
+			out[o++] = '.';
+		}
+		if (o + lab >= outsize)
+			return -1;
+		memcpy(out + o, v + pos + 1, lab);
+		o += lab;
+		pos += 1 + lab;
+	}
+	if (o == 0 || o >= outsize)
+		return -1;
+	out[o] = '\0';
+	if (olen == 0)
+		olen = pos - off;
+	return (int)olen;
+}
+
+/* Parses a domain-search value into rep->search. Malformed entries stop
+ * parsing but keep the domains decoded so far. */
+static void parse_search_list(const unsigned char *v, size_t vlen,
+			      struct dhcp_reply *rep)
+{
+	size_t off = 0;
+
+	while (off < vlen && rep->nsearch < UNET_MAX_SEARCH) {
+		char name[UNET_DOMAIN_MAX + 1];
+		int used = decode_search_domain(v, vlen, off, name, sizeof(name));
+
+		if (used <= 0)
+			break;
+		if (unet_valid_domain(name) == 0)
+			snprintf(rep->search[rep->nsearch++],
+				 sizeof(rep->search[0]), "%s", name);
+		off += (size_t)used;
+	}
+}
+
 static int parse_options(const unsigned char *o, size_t len,
 			 struct dhcp_reply *rep)
 {
@@ -320,6 +400,21 @@ static int parse_options(const unsigned char *o, size_t len,
 			if (olen == 4) {
 				memcpy(&rep->server_id, v, 4);
 				rep->has_server = 1;
+			}
+			break;
+		case OPT_DOMAIN_SEARCH:
+			parse_search_list(v, olen, rep);
+			break;
+		case OPT_DOMAIN_NAME:
+			if (rep->nsearch == 0 && olen > 0 &&
+			    olen <= UNET_DOMAIN_MAX) {
+				char name[UNET_DOMAIN_MAX + 1];
+
+				memcpy(name, v, olen);
+				name[olen] = '\0';
+				if (unet_valid_domain(name) == 0)
+					snprintf(rep->search[rep->nsearch++],
+						 sizeof(rep->search[0]), "%s", name);
 			}
 			break;
 		default:
@@ -507,6 +602,8 @@ static void fill_netcfg(const struct dhcp_reply *rep, struct unet_netcfg *out,
 	out->has_server = rep->has_server;
 	out->server_id = rep->server_id;
 	out->proto = RTPROT_DHCP;
+	out->nsearch = rep->nsearch;
+	memcpy(out->search, rep->search, sizeof(rep->search));
 	*lease_s = lease;
 }
 

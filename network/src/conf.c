@@ -38,6 +38,40 @@ void unet_config_defaults(struct unet_config *c)
 	c->dhcp_timeout = 10;
 }
 
+/* A domain is dot-separated labels (1..63 bytes) of letters, digits and
+ * hyphens, not starting or ending with a hyphen; total length 1..253.
+ * A single trailing dot is accepted and ignored by callers that copy. */
+int unet_valid_domain(const char *s)
+{
+	size_t len, i, label_start;
+
+	if (!s || !*s)
+		return -EINVAL;
+	len = strlen(s);
+	if (len > UNET_DOMAIN_MAX)
+		return -EINVAL;
+	if (s[len - 1] == '.')
+		len--;
+	if (len == 0 || len > UNET_DOMAIN_MAX)
+		return -EINVAL;
+	label_start = 0;
+	for (i = 0; i <= len; i++) {
+		if (i == len || s[i] == '.') {
+			size_t llen = i - label_start;
+
+			if (llen == 0 || llen > 63)
+				return -EINVAL;
+			if (s[label_start] == '-' || s[i - 1] == '-')
+				return -EINVAL;
+			label_start = i + 1;
+			continue;
+		}
+		if (!isalnum((unsigned char)s[i]) && s[i] != '-')
+			return -EINVAL;
+	}
+	return 0;
+}
+
 static char *trim(char *s)
 {
 	char *end;
@@ -284,6 +318,32 @@ static int parse_conf_text(char *text, struct unet_config *c, char *err,
 				return set_error(err, errlen, lineno,
 						 "dhcp_timeout must be 1..120");
 			c->dhcp_timeout = (unsigned int)v;
+		} else if (!strcmp(key, "search") || !strcmp(key, "domain")) {
+			/* Repeatable; "domain" is the single-domain form. */
+			char *p = value, *tok;
+
+			if (c->nsearch >= UNET_MAX_SEARCH)
+				return set_error(err, errlen, lineno,
+						 "too many search domains (max 6)");
+			while ((tok = strtok_r(p, " \t", &p)) != NULL) {
+				size_t dl = strlen(tok);
+
+				if (dl && tok[dl - 1] == '.')
+					tok[dl - 1] = '\0';
+				if (unet_valid_domain(tok) < 0)
+					return set_error(err, errlen, lineno,
+							 "bad search domain");
+				if (c->nsearch >= UNET_MAX_SEARCH)
+					return set_error(err, errlen, lineno,
+							 "too many search domains (max 6)");
+				snprintf(c->search[c->nsearch++],
+					 sizeof(c->search[0]), "%s", tok);
+				if (!p || !*p)
+					break;
+			}
+			if (!*value)
+				return set_error(err, errlen, lineno,
+						 "bad search domain");
 		} else {
 			return set_error(err, errlen, lineno, "unknown key");
 		}

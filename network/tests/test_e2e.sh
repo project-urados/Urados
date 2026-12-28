@@ -136,7 +136,7 @@ ROUTER6=$(nsenter -t "$PEER_NS_PID" -n ip -6 addr show dev v1 |
     awk '/inet6 fe80:/{print $2}' | cut -d/ -f1 | head -n1)
 [ -n "$ROUTER6" ] || fail "peer has no link-local IPv6 address"
 
-mkdir -p "$WORK/root/urados/etc/urados/network"
+mkdir -p "$WORK/root/data/system/etc/network"
 mkdir -p "$WORK/root/run/network"
 # Test-only peer: DHCP server and DNS on v1, bound inside the peer namespace.
 nsenter -t "$PEER_NS_PID" -n python3 "$TESTS/fake_net_peer.py" v1 10.99.0.1 60 "$PEER_LOG" &
@@ -154,7 +154,7 @@ echo "$out" | grep -F "rcode=2" >/dev/null || fail "expected SERVFAIL without up
 # ---- DHCP acquisition (no rp_filter workaround) -------------------------
 # Pin the client to v0. "auto" would also consider v1, which is the peer's own
 # side of the pair in this namespace, so the client and server would collide.
-cat > "$WORK/root/urados/etc/urados/network/netd.conf" <<'EOF'
+cat > "$WORK/root/data/system/etc/network/netd.conf" <<'EOF'
 interface = v0
 method = dhcp
 EOF
@@ -185,6 +185,32 @@ echo "ok: DNS forwarded through uinit-resolved"
 # already proves the upstream path. Check that netd really queried the peer.
 wait_for "DNS query" "$PEER_LOG" 2 || fail "peer saw no DNS query"
 
+# ---- resolv.conf publishing ---------------------------------------------
+grep -F "nameserver 127.0.0.53" "$WORK/root/etc/resolv.conf" >/dev/null ||
+    fail "resolv.conf does not point at the loopback resolver"
+grep -F "nameserver 10.99.0.1" "$WORK/root/etc/resolv.conf" >/dev/null ||
+    fail "resolv.conf missing upstream fallback"
+echo "ok: resolv.conf published with loopback stub first"
+
+# ---- response cache ------------------------------------------------------
+# The peer answers A queries with a real record (TTL 300), so a second
+# identical query must be served from the resolver cache without the peer
+# seeing another query for that name.
+before=$(grep -c "DNS query" "$PEER_LOG" || true)
+out=$(python3 "$TESTS/dns_query.py" 127.0.0.1 5353 cache.test) ||
+    fail "cache priming query failed: $out"
+echo "$out" | grep -F "rcode=0" >/dev/null || fail "cache priming query not NOERROR: $out"
+mid=$(grep -c "DNS query" "$PEER_LOG" || true)
+[ "$mid" -gt "$before" ] || fail "peer did not see the cache priming query"
+out=$(python3 "$TESTS/dns_query.py" 127.0.0.1 5353 cache.test) ||
+    fail "cached query failed: $out"
+echo "$out" | grep -F "rcode=0" >/dev/null || fail "cached query not NOERROR: $out"
+sleep 0.3
+after=$(grep -c "DNS query" "$PEER_LOG" || true)
+[ "$after" = "$mid" ] ||
+    fail "second query reached the peer instead of the cache ($before/$mid/$after)"
+echo "ok: second identical query served from cache"
+
 # ---- lease renewal (T1 = lease/2 = 30 s) -------------------------------
 wait_for "DHCP REQUEST renew 10.99.0.50" "$PEER_LOG" 45 ||
     fail "lease was not renewed at T1"
@@ -212,10 +238,12 @@ eventually 5 no_global6 || fail "SLAAC address left behind after SIGTERM"
 eventually 5 no_default6 || fail "IPv6 default route left behind after SIGTERM"
 [ ! -e "$WORK/root/run/network/upstream-dns.conf" ] ||
     fail "upstream DNS left behind after SIGTERM"
+[ ! -e "$WORK/root/etc/resolv.conf" ] ||
+    fail "resolv.conf left behind after SIGTERM"
 echo "ok: SIGTERM withdraws address, route and DNS"
 
 # ---- static IPv4 + static IPv6 ------------------------------------------
-cat > "$WORK/root/urados/etc/urados/network/netd.conf" <<'EOF'
+cat > "$WORK/root/data/system/etc/network/netd.conf" <<'EOF'
 interface = v0
 method = static
 address = 10.99.0.60/24
@@ -240,7 +268,7 @@ eventually 5 no_global6 || fail "static IPv6 address left behind"
 echo "ok: static dual-stack configuration applied and withdrawn"
 
 # ---- ipv6 = off installs no SLAAC configuration -------------------------
-cat > "$WORK/root/urados/etc/urados/network/netd.conf" <<'EOF'
+cat > "$WORK/root/data/system/etc/network/netd.conf" <<'EOF'
 interface = v0
 method = dhcp
 ipv6 = off
