@@ -10,13 +10,14 @@
  *   address6 = 2001:db8::10/64  # static only (IPv6), optional
  *   gateway6 = fe80::1          # static only, optional (IPv6)
  *   ipv6 = auto|off|slaac|static  # IPv6 acquisition (default auto)
- *   dns = 192.0.2.53            # static only, repeatable (max 4),
- *   dns = 2001:db8::53          #   either family, "%scope" allowed for v6
+ *   dns = 192.0.2.53            # repeatable (max 4), either family,
+ *   dns = 2001:db8::53          #   "%scope" allowed for link-local v6
  *   dhcp_timeout = 10           # seconds per DHCP attempt
  *
  * method=dhcp acquires IPv4 with DHCPv4 and IPv6 with SLAAC (unless
- * ipv6=off or ipv6=static). method=static requires address + dns, and
- * IPv6 is off unless address6 or ipv6=slaac is given.
+ * ipv6=off or ipv6=static). Explicit dns= entries override the DNS
+ * servers learned from DHCP/RA. method=static requires address + dns,
+ * and IPv6 is off unless address6 or ipv6=slaac is given.
  */
 #include "uinit-net.h"
 
@@ -304,7 +305,6 @@ static int parse_conf_text(char *text, struct unet_config *c, char *err,
 				return set_error(err, errlen, lineno,
 						 "ipv6 must be auto, off, slaac or static");
 		} else if (!strcmp(key, "dns")) {
-			have_static_fields = 1;
 			if (add_dns(c, value) < 0)
 				return set_error(err, errlen, lineno,
 						 "dns must be an IP address (max 4)");
@@ -365,7 +365,7 @@ static int parse_conf_text(char *text, struct unet_config *c, char *err,
 					 "address6 requires ipv6 = static or auto");
 	} else if (have_static_fields) {
 		return set_error(err, errlen, 0,
-				 "address/gateway/dns require method = static");
+				 "address/gateway require method = static");
 	}
 	/* address6 with method=dhcp is a static field; ipv6=slaac/off are fine. */
 	if (c->method == UNET_METHOD_DHCP && c->has_address6)

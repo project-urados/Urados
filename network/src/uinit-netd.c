@@ -320,12 +320,42 @@ static void withdraw(struct netd *d)
 }
 
 /* Builds the combined configuration to apply from the IPv4 part and the
- * current IPv6 part (static or SLAAC). */
+ * current IPv6 part (static or SLAAC). Explicit dns=/search= entries in
+ * netd.conf override the learned DNS servers; search domains are merged
+ * config first, then DHCP lease, then RA DNSSL. */
 static void compose_netcfg(struct netd *d, struct unet_netcfg *out)
 {
 	int i;
+	char lease_search[UNET_MAX_SEARCH][UNET_DOMAIN_MAX + 1];
+	int nlease_search;
 
 	*out = d->dhcp_net;
+	nlease_search = out->nsearch;
+	memcpy(lease_search, out->search, sizeof(lease_search));
+	out->nsearch = 0;
+	for (i = 0; i < d->cfg.nsearch && out->nsearch < UNET_MAX_SEARCH; i++)
+		snprintf(out->search[out->nsearch++],
+			 sizeof(out->search[0]), "%s", d->cfg.search[i]);
+	for (i = 0; i < nlease_search && out->nsearch < UNET_MAX_SEARCH; i++) {
+		int dup = 0, k;
+		size_t sl;
+
+		for (k = 0; k < out->nsearch; k++)
+			if (!strcmp(out->search[k], lease_search[i]))
+				dup = 1;
+		if (!dup) {
+			sl = strlen(lease_search[i]);
+			if (sl >= sizeof(out->search[0]))
+				sl = sizeof(out->search[0]) - 1;
+			memcpy(out->search[out->nsearch], lease_search[i], sl);
+			out->search[out->nsearch][sl] = '\0';
+			out->nsearch++;
+		}
+	}
+	if (d->cfg.ndns > 0) {
+		out->ndns = d->cfg.ndns;
+		memcpy(out->dns, d->cfg.dns, sizeof(out->dns));
+	}
 	if (ipv6_wants_static(d)) {
 		out->has_address6 = d->cfg.has_address6;
 		out->address6 = d->cfg.address6;
@@ -338,8 +368,11 @@ static void compose_netcfg(struct netd *d, struct unet_netcfg *out)
 		out->prefixlen6 = d->v6.prefixlen;
 		out->has_gateway6 = d->v6.has_gateway;
 		out->gateway6 = d->v6.gateway;
-		for (i = 0; i < d->v6.ndns && out->ndns < UNET_MAX_DNS; i++)
-			out->dns[out->ndns++] = d->v6.dns[i];
+		/* RDNSS servers are learned DNS: skip them when netd.conf
+		 * pins its own dns= entries (handled above). */
+		if (d->cfg.ndns == 0)
+			for (i = 0; i < d->v6.ndns && out->ndns < UNET_MAX_DNS; i++)
+				out->dns[out->ndns++] = d->v6.dns[i];
 		for (i = 0; i < d->v6.nsearch && out->nsearch < UNET_MAX_SEARCH; i++) {
 			int dup = 0, k;
 
@@ -426,6 +459,8 @@ static void static_netcfg(const struct unet_config *c, struct unet_netcfg *out)
 	out->gateway = c->gateway;
 	out->ndns = c->ndns;
 	memcpy(out->dns, c->dns, sizeof(c->dns));
+	out->nsearch = c->nsearch;
+	memcpy(out->search, c->search, sizeof(out->search));
 	out->proto = RTPROT_STATIC;
 }
 

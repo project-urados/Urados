@@ -57,15 +57,19 @@ address = 192.0.2.10/24   # required (IPv4)
 gateway = 192.0.2.1       # optional; omit for an on-link-only network
 address6 = 2001:db8::10/64  # optional (IPv6)
 gateway6 = fe80::1        # optional (IPv6), "%scope" allowed
-dns = 192.0.2.53          # required, repeatable, up to 4, either family
-dns = 2001:db8::53        #   ("%scope" allowed for link-local IPv6)
+dns = 192.0.2.53          # repeatable, up to 4, either family ("%scope"
+dns = 2001:db8::53        #   allowed for link-local IPv6); required with
+                          #   method = static, optional override with dhcp
 ```
 
 Rules enforced at load time:
 
-- `address`, `gateway`, `address6`, `gateway6`, and `dns` require
+- `address`, `gateway`, `address6`, and `gateway6` require
   `method = static`.
 - `method = static` requires `address` and at least one `dns`.
+- With `method = dhcp`, explicit `dns =` entries override the DNS
+  servers learned from DHCP and Router Advertisements (RDNSS). Without
+  them, the learned servers are used.
 - Unknown keys are errors. Each error is reported with its line number.
 
 ### IPv6 acquisition (`ipv6 =`)

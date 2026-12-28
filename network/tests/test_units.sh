@@ -133,6 +133,19 @@ EOF
 expect_status 0 "$NETD" --root "$root" --check
 expect_text "ipv6: slaac"
 
+# Explicit dns = with DHCP pins the servers instead of using learned ones.
+root=$(write_conf dhcp_pinned_dns <<'EOF'
+method = dhcp
+dns = 1.1.1.1
+dns = 2606:4700:4700::1111
+search = pinned.example
+EOF
+)
+expect_status 0 "$NETD" --root "$root" --check
+expect_text "dns: 1.1.1.1"
+expect_text "dns: 2606:4700:4700::1111"
+expect_text "search: pinned.example"
+
 # Static IPv4 with SLAAC IPv6.
 root=$(write_conf static_slaac <<'EOF'
 method = static

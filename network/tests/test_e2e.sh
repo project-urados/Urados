@@ -211,6 +211,31 @@ after=$(grep -c "DNS query" "$PEER_LOG" || true)
     fail "second query reached the peer instead of the cache ($before/$mid/$after)"
 echo "ok: second identical query served from cache"
 
+# ---- pinned DNS with DHCP --------------------------------------------------
+# Explicit dns = entries override the servers learned from DHCP/RDNSS, and
+# config search domains are published. The peer itself serves DNS, so
+# forwarding keeps working with the pinned server.
+stop_netd
+cat > "$WORK/root/data/system/etc/network/netd.conf" <<'EOF'
+interface = v0
+method = dhcp
+dns = 10.99.0.1
+search = pinned.test
+EOF
+start_netd
+wait_for "lease 60 s" "$NETD_LOG" 20 || fail "DHCP with pinned DNS did not complete"
+eventually 10 grep -F "nameserver 10.99.0.1" "$WORK/root/run/network/upstream-dns.conf" >/dev/null ||
+    fail "pinned DNS not published"
+if grep -F "2001:db8:1::53" "$WORK/root/run/network/upstream-dns.conf" >/dev/null; then
+    fail "RDNSS still published despite pinned DNS"
+fi
+grep -F "search pinned.test" "$WORK/root/etc/resolv.conf" >/dev/null ||
+    fail "config search domain not published in resolv.conf"
+out=$(python3 "$TESTS/dns_query.py" 127.0.0.1 5353 pinned.test) ||
+    fail "query with pinned DNS failed: $out"
+echo "$out" | grep -F "rcode=0" >/dev/null || fail "query with pinned DNS not NOERROR: $out"
+echo "ok: pinned dns = overrides learned DNS; config search published"
+
 # ---- lease renewal (T1 = lease/2 = 30 s) -------------------------------
 wait_for "DHCP REQUEST renew 10.99.0.50" "$PEER_LOG" 45 ||
     fail "lease was not renewed at T1"
