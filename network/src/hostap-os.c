@@ -24,6 +24,7 @@ void *os_malloc(size_t size)
 	return malloc(size);
 }
 
+#ifndef UINIT_EMBEDDED_HOSTAP
 void *os_zalloc(size_t size)
 {
 	void *p = malloc(size);
@@ -32,6 +33,7 @@ void *os_zalloc(size_t size)
 		memset(p, 0, size);
 	return p;
 }
+#endif
 
 void os_free(void *ptr)
 {
@@ -43,6 +45,7 @@ char *os_strdup(const char *s)
 	return strdup(s);
 }
 
+#ifndef UINIT_EMBEDDED_HOSTAP
 size_t os_strlcpy(char *dest, const char *src, size_t siz)
 {
 	size_t src_len = strlen(src);
@@ -55,6 +58,7 @@ size_t os_strlcpy(char *dest, const char *src, size_t siz)
 	}
 	return src_len;
 }
+#endif
 
 size_t os_strlen(const char *s)
 {
@@ -102,6 +106,7 @@ int os_snprintf_error(size_t size, int res)
 	return res < 0 || (size_t)res >= size;
 }
 
+#ifndef UINIT_EMBEDDED_HOSTAP
 void os_sleep(os_time_t sec, os_time_t usec)
 {
 	struct timespec ts;
@@ -125,6 +130,7 @@ int os_get_reltime(struct os_reltime *t)
 	t->usec = ts.tv_nsec / 1000;
 	return 0;
 }
+#endif
 
 int os_reltime_before(const struct os_reltime *a, const struct os_reltime *b)
 {

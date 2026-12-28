@@ -1,18 +1,7 @@
 #!/bin/sh
-# End-to-end test of uinit-wirelessd against a fake wpa_supplicant.
-#
-# The fake (tests/fake_supplicant.py) speaks the real control-interface
-# protocol over a Unix datagram socket, so this exercises wirelessd's
-# vendored BSD wpa_ctrl client, its config rendering (mode 0600), its
-# event monitor, and its state publishing without any wireless
-# hardware. Interface discovery uses /sys/class/net, so the test
-# points `interface =` at a real wireless-looking name only when the
-# host provides one; otherwise it verifies the no-hardware path:
-# wirelessd must stay alive, log cleanly, and exit 0 on SIGTERM.
-#
-# The hardware path (real association) cannot run in CI without a
-# phy80211 device; see docs/WIRELESS.md "Testing" for the manual
-# procedure with a real AP.
+# Hardware-free smoke test of uinit-wirelessd's embedded hostap backend.
+# A deliberately absent interface exercises startup failure/retry and clean
+# shutdown without depending on Wi-Fi hardware or launching wpa_supplicant.
 set -eu
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,8 +11,10 @@ WD_LOG=$WORK/wirelessd.log
 WD_PID=
 
 cleanup() {
-    [ -n "$WD_PID" ] && kill "$WD_PID" 2>/dev/null || true
-    wait "$WD_PID" 2>/dev/null || true
+    if [ -n "$WD_PID" ]; then
+        kill "$WD_PID" 2>/dev/null || true
+        wait "$WD_PID" 2>/dev/null || true
+    fi
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -46,103 +37,61 @@ wait_for() {
     return 1
 }
 
-mkdir -p "$WORK/root/data/system/etc/network" "$WORK/root/run/network"
-
-# Point wirelessd at the fake supplicant. The fake is invoked exactly
-# like the real binary (-i IF -c CONF -C DIR -D nl80211); it ignores
-# the flags it does not need and creates the control socket itself.
-cat > "$WORK/root/data/system/etc/network/wirelessd.conf" <<EOF
-interface = wlan0
-supplicant = python3 $HERE/tests/fake_supplicant.py
-connect_timeout = 10
-network {
-    ssid = "TestNet"
-    psk = "test-password-123"
-}
-EOF
-
-# The fake needs CTRL_DIR/IFNAME/LOGFILE args which wirelessd does not
-# pass (it passes -i/-c/-C/-D like the real supplicant). Wrap it: a
-# tiny shell shim translates the supplicant-style argv into fake args.
-cat > "$WORK/fake-supplicant-shim.sh" <<EOF
-#!/bin/sh
-IF=
-CTRL=
-while [ \$# -gt 0 ]; do
-    case "\$1" in
-        -i) IF=\$2; shift 2 ;;
-        -C) CTRL=\$2; shift 2 ;;
-        -c|-D) shift 2 ;;
-        *) shift ;;
-    esac
+# Choose a short valid interface name and prove it is absent from this host.
+index=0
+while [ "$index" -lt 100 ]; do
+    TEST_IF="uwt$index"
+    [ ! -e "/sys/class/net/$TEST_IF" ] && break
+    index=$((index + 1))
 done
-exec python3 "$HERE/tests/fake_supplicant.py" "\$CTRL" "\$IF" "$WORK/fake.log" TestNet
-EOF
-chmod +x "$WORK/fake-supplicant-shim.sh"
-# Rewrite the config to use the shim (single executable path).
+[ "$index" -lt 100 ] || fail "could not find a deliberately nonexistent test interface"
+
+mkdir -p "$WORK/root/data/system/etc/network" "$WORK/bin"
 cat > "$WORK/root/data/system/etc/network/wirelessd.conf" <<EOF
-interface = wlan0
-supplicant = $WORK/fake-supplicant-shim.sh
-connect_timeout = 10
+interface = $TEST_IF
 network {
-    ssid = "TestNet"
-    psk = "test-password-123"
+    ssid = Test"Net
+    psk = pass"word\key123
 }
 EOF
 
-"$WIRELESSD" --root "$WORK/root" -v >"$WD_LOG" 2>&1 &
+# If an external backend is accidentally invoked by name, leave a durable
+# marker so the test fails. The expected embedded backend never executes it.
+cat > "$WORK/bin/wpa_supplicant" <<EOF
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$WORK/external-supplicant.log"
+exit 127
+EOF
+chmod +x "$WORK/bin/wpa_supplicant"
+
+PATH="$WORK/bin:$PATH" "$WIRELESSD" --root "$WORK/root" -v >"$WD_LOG" 2>&1 &
 WD_PID=$!
 
-# Either the host has a wlan0 (fake path) or it does not (clean
-# no-hardware path). Both must keep the daemon alive without crashing.
-sleep 2
-kill -0 "$WD_PID" 2>/dev/null || fail "wirelessd exited unexpectedly"
-
-if grep -F "no wireless interface" "$WD_LOG" >/dev/null; then
-    echo "ok: no wireless hardware; wirelessd retries cleanly (no crash)"
-else
-    wait_for "started wpa_supplicant" "$WD_LOG" 10 ||
-        fail "fake supplicant was not started"
-    # Generated config must exist, be mode 0600, and carry the network.
-    CONF="$WORK/root/run/network/wpa_supplicant.conf"
-    [ -f "$CONF" ] || fail "generated wpa_supplicant.conf missing"
-    mode=$(stat -c %a "$CONF")
-    [ "$mode" = "600" ] || fail "generated config mode $mode, expected 600"
-    grep -F 'ssid="TestNet"' "$CONF" >/dev/null ||
-        fail "generated config lacks the TestNet network"
-    grep -F 'psk="test-password-123"' "$CONF" >/dev/null ||
-        fail "generated config lacks the PSK"
-    echo "ok: generated wpa_supplicant.conf (0600) with TestNet profile"
-
-    wait_for "cmd: STATUS" "$WORK/fake.log" 10 ||
-        fail "fake supplicant never received STATUS"
-    echo "ok: wirelessd drove the control interface (STATUS)"
-
-    STATE="$WORK/root/run/network/wireless-state.conf"
-    wait_for "connected=yes" "$STATE" 10 ||
-        fail "wireless-state.conf does not report connected=yes"
-    grep -F "ssid=TestNet" "$STATE" >/dev/null ||
-        fail "state file lacks ssid=TestNet"
-    echo "ok: wireless-state.conf published (connected, ssid)"
-
-    # Supplicant death: kill the fake child and verify wirelessd
-    # notices, restarts it with backoff, and re-associates.
-    FAKE_PID=$(pgrep -f "fake_supplicant.py" | head -n 1 || true)
-    [ -n "$FAKE_PID" ] || fail "could not find fake supplicant pid"
-    kill -9 "$FAKE_PID" 2>/dev/null || true
-    wait_for "started wpa_supplicant" "$WD_LOG" 15 ||
-        fail "wirelessd did not restart a killed supplicant"
-    wait_for "connected=yes" "$STATE" 15 ||
-        fail "wirelessd did not re-associate after supplicant restart"
-    echo "ok: killed supplicant restarted with backoff and re-associated"
+wait_for "started embedded hostap engine on $TEST_IF" "$WD_LOG" 10 ||
+    fail "daemon did not attempt to start its embedded backend"
+[ -f "$WORK/root/run/network/wireless-engine.conf" ] ||
+    fail "wireless-engine.conf was not generated"
+grep -F 'ssid=P"Test\"Net"' "$WORK/root/run/network/wireless-engine.conf" >/dev/null ||
+    fail "SSID quotes were not escaped for the embedded engine"
+grep -F 'psk="pass"word\key123"' "$WORK/root/run/network/wireless-engine.conf" >/dev/null ||
+    fail "PSK punctuation was not preserved for the embedded engine"
+wait_for "embedded hostap engine failed during startup" "$WD_LOG" 10 ||
+    fail "embedded hostap engine did not reach a startup result"
+if grep -F 'Failed to read or parse configuration' "$WD_LOG" >/dev/null; then
+    fail "hostap rejected the generated engine configuration"
 fi
+kill -0 "$WD_PID" 2>/dev/null || fail "wirelessd exited before SIGTERM"
 
-# Clean shutdown: exit 0, state file removed.
-kill -TERM "$WD_PID"
+kill -TERM "$WD_PID" || fail "could not send SIGTERM to wirelessd"
 wait "$WD_PID" || fail "wirelessd did not exit 0 on SIGTERM"
 WD_PID=
+
+grep -F "stopped" "$WD_LOG" >/dev/null || fail "clean shutdown was not logged"
 [ ! -e "$WORK/root/run/network/wireless-state.conf" ] ||
     fail "wireless-state.conf left behind after SIGTERM"
-echo "ok: SIGTERM exits cleanly and removes state"
+[ ! -e "$WORK/external-supplicant.log" ] ||
+    fail "external wpa_supplicant was spawned"
 
+echo "ok: hostap accepted the generated profile before hardware-free startup failure"
+echo "ok: SIGTERM exits cleanly; no external supplicant was spawned"
 echo "wireless e2e tests passed"

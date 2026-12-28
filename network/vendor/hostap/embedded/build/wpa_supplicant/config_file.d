@@ -1,0 +1,30 @@
+/home/ubuntu/Urados/network/vendor/hostap/embedded/build/wpa_supplicant/config_file.o: \
+ config_file.c \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/includes.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/build_config.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/os.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/wpa_debug.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/wpabuf.h \
+ config.h config_ssid.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/list.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/eap_peer/eap_config.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/wps/wps.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_11_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/wps/wps_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_11_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_11_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/base64.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/uuid.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_1x_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/p2p/p2p.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/wpa_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/crypto/crypto.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/eap_peer/eap_methods.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/eap_common/eap_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/eap_peer/eap.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/config.h

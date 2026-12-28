@@ -1,43 +1,45 @@
 # Wireless support: uinit-wirelessd
 
-`uinit-wirelessd` brings up a Wi-Fi station link: it starts the system
-`wpa_supplicant`, configures it from Urados-owned configuration, watches
-association state over the supplicant's control interface, and publishes
-the result for `uinit-netd` and operators. `uinit-netd` then treats the
-wireless interface like any other Ethernet link — DHCPv4/SLAAC, routes, and
-DNS publication are unchanged.
+`uinit-wirelessd` brings up a Wi-Fi station link using a built-in hostap
+station engine. It configures the engine from Urados-owned configuration,
+watches association state, and publishes the result for `uinit-netd` and
+operators. No runtime `wpa_supplicant` executable is required. `uinit-netd`
+then treats the wireless interface like any other Ethernet link — DHCPv4/SLAAC,
+routes, and DNS publication are unchanged.
 
 Scope of this release: infrastructure (managed) station mode on a single
-wireless interface, WPA/WPA2/WPA3-Personal, open networks, legacy WEP, and
-WPA-Enterprise (802.1X/EAP via `phase1`/`phase2` passthrough). AP mode,
-hostapd, Wi-Fi Direct/P2P, WPS enrollment, and roaming certificates/smart
-cards are out of scope (use `wpa_cli`/`wpa_gui` with the same supplicant
-when needed).
+wireless interface, WPA/WPA2-Personal (PSK), and open networks. WEP and
+WPA-Enterprise (802.1X/EAP) are rejected; WPA3-Personal is not supported.
+AP mode, hostapd, Wi-Fi Direct/P2P, WPS enrollment, and roaming
+certificates/smart cards are out of scope.
 
 ## Architecture and license boundary
 
-Wirelessd deliberately does **not** reimplement IEEE 802.11 association,
-the 4-way handshake, or EAP, and it does not link `wpa_supplicant` code.
-Instead:
+Wirelessd uses the upstream hostap station engine source subset embedded in
+the `uinit-wirelessd` binary. The subset is pinned to
+`d2f07c82a988b921842130e84c71f32f0334af71`; the repository manifest records
+its files and hashes. This is not a separately spawned `wpa_supplicant`
+program, and no runtime `wpa_supplicant` executable is needed.
 
-1. `uinit-wirelessd` spawns the system `wpa_supplicant` binary as a child
-   process (separate package, BSD-3-Clause upstream).
-2. It talks to the supplicant over a Unix datagram control socket using
-   the vendored BSD-3-Clause `wpa_ctrl` client (`network/vendor/hostap/`),
-   the same client library `wpa_cli` uses. No supplicant, EAP, or TLS code
-   is linked into Urados binaries.
-3. `nl80211` scanning, when wanted outside the supplicant, lives in the
-   separate `uinit-wlan-scan` helper — the only binary that links libnl
-   (LGPL-2.1), always dynamically. Wirelessd itself never links libnl; it
-   discovers the wireless interface via `/sys/class/net/*/phy80211`.
+1. The built-in hostap engine performs station association using `nl80211`;
+   Urados configures and supervises it within `uinit-wirelessd`.
+2. The vendored BSD-noticed `wpa_ctrl` code and the pinned embedded hostap
+   source subset are compiled into `uinit-wirelessd`. Only the selected
+   station-engine source subset is included; this is not the standalone
+   upstream supplicant application.
+3. Wirelessd and the optional `uinit-wlan-scan` link libnl (LGPL-2.1)
+   dynamically. Wirelessd and `uinit-resolved` also use OpenSSL `libcrypto`
+   dynamically. Wirelessd discovers the wireless interface via
+   `/sys/class/net/*/phy80211`.
 
-The full rationale, component table, and verification commands (`ldd`,
-static-link refusal) are in
+The component inventory, repository notices, and verification commands
+(`ldd`, static-link refusal) are in
 [`network/THIRD-PARTY-LICENSES.md`](../network/THIRD-PARTY-LICENSES.md).
-In short: Urados stays Apache-2.0 (BSD/proprietary usable), the vendored
-client is BSD-3-Clause with notices shipped, `wpa_supplicant` stays an
-external process, and libnl stays a dynamic dependency of one optional
-helper.
+The bundled `network/vendor/hostap/COPYING`, `network/vendor/hostap/README`,
+and `network/vendor/hostap/embedded/UPSTREAM-MANIFEST.md` notices are installed under
+`share/doc/uinit-network/hostap/`. The upstream notices and manifest describe
+the pinned embedded subset as BSD-licensed; this documentation records those
+repository notices and is not an independent legal determination.
 
 ## Build and test
 
@@ -54,31 +56,31 @@ make -C network test
 | --- | --- | --- |
 | `test_units.sh` | netd/resolved options and `netd.conf` parsing | None (`--check` only) |
 | `test_wireless_units.sh` | wirelessd/scan options, `wirelessd.conf` parsing, secret non-leakage in `--check` | None (`--check` only) |
-| `test_wireless_e2e.sh` | Daemon lifecycle against a fake supplicant (`tests/fake_supplicant.py`) speaking the real control protocol: generated config mode, STATUS, state publishing, clean SIGTERM | None (temp `--root`; no hardware needed) |
+| `test_wireless_e2e.sh` | Hostap accepts a punctuation-bearing SSID/PSK profile before hardware-free startup failure; retry/shutdown lifecycle and no external `wpa_supplicant` execution | None (temp `--root`; no hardware needed) |
 | `test_e2e.sh` | DHCPv4/SLAAC/DNS in a private namespace | None |
 
 Build variants:
 
 ```sh
-make -C network WITHOUT_LIBNL_SCAN=1   # omit uinit-wlan-scan (no libnl needed)
+make -C network WITHOUT_LIBNL_SCAN=1   # omit uinit-wlan-scan; wirelessd still uses libnl
 make -C network STATIC_LIBNL=1         # refused: libnl must stay dynamic
 ```
 
-The scan helper additionally needs the libnl development package
-(`libnl-3-dev` / `libnl-devel`); wirelessd and netd need only a C11
+Wirelessd and the optional scan helper need the libnl development package
+(`libnl-3-dev` / `libnl-devel`); wirelessd and resolved also need OpenSSL
+development headers/libraries for `libcrypto`. Netd needs only a C11
 compiler and Linux UAPI headers.
 
 ## Configuration: `wirelessd.conf`
 
 `uinit-wirelessd` reads `/data/system/etc/network/wirelessd.conf` (below
 `--root` when staged). If the file is absent it uses defaults with no
-configured networks (the supplicant starts scan-capable but associates
-nowhere). The format mirrors `netd.conf`: one `key = value` per line with
+configured networks (the embedded engine can scan but associates nowhere).
+The format mirrors `netd.conf`: one `key = value` per line with
 `#` comments, plus wpa-style `network { ... }` blocks:
 
 ```text
 interface = auto              # "auto" or a name such as wlan0
-supplicant = /usr/sbin/wpa_supplicant   # optional; PATH search if omitted
 connect_timeout = 30          # seconds (5..180) to wait for association before reassociating
 scan_mode = on-demand         # "on-demand" or "periodic"
 scan_interval = 60            # seconds between scans when periodic (10..3600)
@@ -94,31 +96,21 @@ network {
     ssid = "Cafe_Guest"
     keymgmt = NONE            # open network
 }
-
-network {
-    ssid = "CorpNet"
-    keymgmt = WPA-EAP
-    identity = "user@example.com"
-    password = "..."
-    phase1 = "peapver=0"
-    phase2 = "auth=MSCHAPV2"
-}
 ```
 
-Network keys: `ssid` (required, 1..32 octets), `psk` (8..63-char passphrase
-or 64-hex raw PSK), `keymgmt` (`WPA-PSK` default, `NONE`, `WEP`,
-`WPA-EAP`), `bssid` (pin to one AP), `wep_key0`/`wep_tx_idx` (WEP),
-`identity`/`password`/`phase1`/`phase2` (EAP), `priority` (higher wins),
-`scan_ssid` (hidden-SSID probing), `disabled`. At most 8 networks.
+Network keys: `ssid` (required, 1..32 octets), `psk` (8..63-character
+passphrase or 64-hex raw PSK), `keymgmt` (`WPA-PSK` default or `NONE` for an
+open network), `bssid` (pin to one AP), `priority` (higher wins),
+`scan_ssid` (hidden-SSID probing), and `disabled`. WEP and `WPA-EAP`
+profiles are rejected; at most 8 networks are allowed.
 Unknown keys are errors reported with a line number, exactly as in
 `netd.conf`.
 
 On every start, wirelessd renders these profiles into
-`run/network/wpa_supplicant.conf` (mode `0600`, atomic write) and points
-the supplicant at it. Never edit the generated file; change
+`run/network/wireless-engine.conf` (mode `0600`, atomic write) for the built-in
+engine. Never edit the generated file; change
 `wirelessd.conf` and restart wirelessd. `--check` validates the file and
-prints the profiles **without secrets** (PSKs and EAP passwords are never
-printed).
+prints the profiles **without secrets** (PSKs are never printed).
 
 Validate without touching the network:
 
@@ -130,29 +122,29 @@ uinit-wirelessd --root /path/to/root --check
 
 1. Wirelessd picks the interface (`interface =`, or the first
    `/sys/class/net` entry with a `phy80211`/`wireless` marker when
-   `auto`), renders `wpa_supplicant.conf`, and spawns
-   `wpa_supplicant -i <if> -c <conf> -C <ctrl_dir> -D nl80211`.
-2. It opens two control connections: one for commands (`STATUS`, `SCAN`,
-   `REASSOCIATE`, `SIGNAL_POLL`) and one `ATTACH`ed monitor for
+   `auto`), renders `wireless-engine.conf`, and initializes its embedded
+   hostap station engine. It does not spawn an external supplicant.
+2. The daemon uses the engine's control interface for commands (`STATUS`,
+   `SCAN`, `REASSOCIATE`, `SIGNAL_POLL`) and an attached monitor for
    `CTRL-EVENT-CONNECTED`/`DISCONNECTED`/`TERMINATING`.
 3. While disconnected with `scan_mode = periodic`, it issues `SCAN` every
-   `scan_interval` seconds so the supplicant can roam to a configured
+   `scan_interval` seconds so the engine can find configured
    network. With `autoreconnect = yes` it issues `REASSOCIATE` after a
    disconnect.
 4. On association it publishes `run/network/wireless-state.conf` (see
    below) and refreshes it every few seconds (RSSI, frequency).
-5. If the supplicant exits, wirelessd restarts it with exponential backoff
-   (1 s doubling to 30 s).
-6. On `SIGTERM`/`SIGINT`/`SIGHUP` it detaches, terminates the supplicant,
-   removes the state file, and exits 0.
+5. If engine initialization fails or the engine exits, wirelessd logs the
+   error and retries with exponential backoff (1 s doubling to 30 s).
+6. On `SIGTERM`/`SIGINT`/`SIGHUP` it detaches, stops the engine, removes the
+   state file, and exits 0.
 
 ## Runtime state
 
 | Path (below `--root`) | Written by | Contents |
 | --- | --- | --- |
-| `run/network/wpa_supplicant.conf` | `uinit-wirelessd` | Generated supplicant config (mode 0600); contains PSKs/passwords |
+| `run/network/wireless-engine.conf` | `uinit-wirelessd` | Generated hostap-engine config (mode 0600); contains PSKs |
 | `run/network/wireless-state.conf` | `uinit-wirelessd` | `interface=`, `connected=yes/no`, and when associated `ssid=`, `bssid=`, `frequency=`, `signal_dbm=`, `updated_ms=` |
-| `run/network/wpa_ctrl/<ifname>` | `wpa_supplicant` | Control sockets (commands + event monitors); also usable by `wpa_cli -p <ctrl_dir>` |
+| `run/network/wpa_ctrl/<ifname>` | embedded hostap engine | Control sockets (commands + event monitors) |
 
 `wireless-state.conf` is removed on startup and on shutdown so stale
 association state never outlives the daemon.
@@ -166,10 +158,10 @@ uinit-wlan-scan [--interface IFNAME] [--help] [--version]
 Lists nearby BSSs via nl80211, one per line, tab-separated:
 `SSID, BSSID, signal dBm, frequency MHz, encrypted, flags`. Hidden SSIDs
 print with an empty SSID field. The helper triggers a scan, waits briefly,
-and dumps results. It is optional: omit it with `WITHOUT_LIBNL_SCAN=1`, or
-use `wpa_cli -p run/network/wpa_ctrl scan_results` against the running
-supplicant instead. This helper is the sole libnl consumer and always
-links it dynamically (see the license boundary above).
+and dumps results. It is optional: omit it with `WITHOUT_LIBNL_SCAN=1`.
+Wirelessd still links libnl for its embedded `nl80211` station driver; both
+wirelessd and the scan helper link libnl dynamically (see the license
+boundary above).
 
 ## Handoff to uinit-netd
 
@@ -202,47 +194,46 @@ optional spawn -- /urados/bin/uinit-netd
 optional spawn -- /urados/bin/uinit-resolved
 ```
 
-Optional startup means a missing supplicant binary, missing hardware, or a
-configuration error does not stop boot. Deploy a `wirelessd.conf` matching
-the target device (interface name, networks) and install `wpa_supplicant`
-in the image; without a supplicant binary wirelessd logs and retries with
-backoff.
+Optional startup means missing hardware or a configuration error does not
+stop boot. Deploy a `wirelessd.conf` matching the target device (interface
+name, supported networks); no separate `wpa_supplicant` package or executable
+is required by wirelessd.
 
 ## Privilege model
 
-Wirelessd needs `CAP_NET_ADMIN` (interface up, `nl80211` operations via the
-supplicant) and write access to the `--root` runtime tree. The supplicant
-child inherits wirelessd's privileges; on a production image, run both
+Wirelessd needs `CAP_NET_ADMIN` (interface up and `nl80211` operations) and
+write access to the `--root` runtime tree. The embedded engine runs in the
+wirelessd process and shares its privileges; on a production image, run it
 under a dedicated service account with only the needed capabilities, and
-keep `run/network/wpa_supplicant.conf` at mode `0600` (wirelessd enforces
+keep `run/network/wireless-engine.conf` at mode `0600` (wirelessd enforces
 this). The control-socket directory should be group-restricted on a
-multi-user system so unprivileged users cannot drive the supplicant.
+multi-user system so unprivileged users cannot drive the engine.
 
 ## Known limitations
 
 - One wireless interface, station mode only. No AP/hostapd mode (run the
   system `hostapd` separately if needed; it is likewise BSD-3-Clause
   upstream and external).
-- No WPS enrollment, P2P/Wi-Fi Direct, or EAP-TLS smart-card flows beyond
-  `phase1`/`phase2` string passthrough. Use `wpa_cli`/`wpa_gui` for those.
-- Enterprise certificate validation depends on the strings supplied in
-  `phase1` (e.g. `tls_ca_cert=...`); wirelessd does not manage certificates.
+- WPA3-Personal, WEP, WPA-EAP/802.1X, WPS enrollment, P2P/Wi-Fi Direct,
+  hostapd/AP mode, and enterprise certificate workflows are unsupported.
 - Association completion is event-driven (`CTRL-EVENT-CONNECTED`); if it
   does not happen within `connect_timeout` seconds while networks are
   configured, wirelessd logs it and re-issues `REASSOCIATE` (when
-  `autoreconnect = yes`). The supplicant remains authoritative for each
+  `autoreconnect = yes`). The hostap engine remains authoritative for each
   individual attempt.
-- Scanning via `uinit-wlan-scan` needs libnl at runtime; builds without it
-  still associate normally.
+- Both wirelessd and `uinit-wlan-scan` need libnl at runtime. Building with
+  `WITHOUT_LIBNL_SCAN=1` omits only the scan helper; wirelessd still requires
+  its dynamic libnl dependency.
 
 ## Testing with real hardware
 
-1. Install `wpa_supplicant` and build with `make network`.
+1. Build with `make network` and install the required dynamic libraries
+   (libnl and OpenSSL `libcrypto`) in the target image.
 2. Write `/data/system/etc/network/wirelessd.conf` for your AP (see above)
    and point `netd.conf` at the wireless interface.
 3. Run `uinit-wirelessd --root / --check`, then start wirelessd and watch
    for `associated` in its log and `connected=yes` in
    `run/network/wireless-state.conf`.
 4. Confirm netd binds a lease on the wireless interface and DNS resolves.
-5. `uinit-wlan-scan` should list neighbouring BSSs; `wpa_cli -p
-   run/network/wpa_ctrl status` should agree with the state file.
+5. `uinit-wlan-scan` should list neighbouring BSSs; if `wpa_cli` is installed,
+   `wpa_cli -p run/network/wpa_ctrl status` can be compared with the state file.

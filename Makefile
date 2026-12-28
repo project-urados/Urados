@@ -73,9 +73,14 @@ install: pkg_mgr usysctl sys-fw-manager network pyapp
 		install -m 0755 "$(NETWORK)/build/uinit-wlan-scan" "$(DESTDIR)$(PREFIX)/bin/uinit-wlan-scan"; \
 	fi
 	install -d "$(DESTDIR)$(PREFIX)/share/doc/uinit-network"
+	install -d "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/hostap"
 	install -m 0644 "$(NETWORK)/third_party/BSD-3-Clause.txt" "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/"
 	install -m 0644 "$(NETWORK)/third_party/LGPL-2.1.txt" "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/"
 	install -m 0644 "$(NETWORK)/THIRD-PARTY-LICENSES.md" "$(DESTDIR)$(PREFIX)/share/doc/uinit-network/"
+	install -m 0644 "$(NETWORK)/vendor/hostap/COPYING" "$(NETWORK)/vendor/hostap/README" \
+		"$(DESTDIR)$(PREFIX)/share/doc/uinit-network/hostap/"
+	install -m 0644 "$(NETWORK)/vendor/hostap/embedded/UPSTREAM-MANIFEST.md" \
+		"$(DESTDIR)$(PREFIX)/share/doc/uinit-network/hostap/"
 
 clean:
 	$(MAKE) -C $(PKG_MGR) clean

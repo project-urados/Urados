@@ -1,7 +1,6 @@
 #!/bin/sh
-# Wireless configuration and option-parsing tests. Performs no network
-# changes: every invocation uses --check, --help, --version, or invalid
-# arguments, mirroring test_units.sh.
+# Wireless configuration and option-parsing tests. --check never touches
+# the network and exercises the built-in WPA/WPA2-Personal/open backend.
 set -eu
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,8 +17,7 @@ expect_status() {
     out=$("$@" 2>&1)
     got=$?
     set -e
-    [ "$got" -eq "$want" ] || fail "expected status $want, got $got: $*
-$out"
+    [ "$got" -eq "$want" ] || fail "expected status $want, got $got: $*\n$out"
     LAST_OUT=$out
 }
 
@@ -37,14 +35,15 @@ write_conf() {
 
 # ---- uinit-wirelessd: options -------------------------------------------
 expect_status 0 "$WIRELESSD" --help;     expect_text "Usage: uinit-wirelessd"
-expect_status 0 "$WIRELESSD" --version;  expect_text "uinit-wirelessd 0.1.0"
+expect_status 0 "$WIRELESSD" --version;  expect_text "uinit-wirelessd 0.2.0"
 expect_status 64 "$WIRELESSD" --bogus;   expect_text "Usage: uinit-wirelessd"
 expect_status 64 "$WIRELESSD" --root;    expect_text "Usage"
 
-# ---- uinit-wirelessd: defaults and valid configuration ------------------
+# ---- uinit-wirelessd: defaults and valid configurations -----------------
 root=$(mktemp -d "$TMP/empty.XXXX")
 expect_status 0 "$WIRELESSD" --root "$root" --check
 expect_text "interface: auto"
+expect_text "engine: built-in hostap (WPA/WPA2-Personal, open)"
 expect_text "networks: 0"
 expect_text "scan_mode: on-demand"
 
@@ -53,6 +52,7 @@ interface = wlan0
 connect_timeout = 45
 network {
     ssid = "HomeNet"
+    keymgmt = WPA-PSK
     psk = "correct horse battery staple"
     priority = 10
 }
@@ -61,6 +61,7 @@ EOF
 expect_status 0 "$WIRELESSD" --root "$root" --check
 expect_text "interface: wlan0"
 expect_text "connect_timeout: 45"
+expect_text "engine: built-in hostap (WPA/WPA2-Personal, open)"
 expect_text "networks: 1"
 expect_text "ssid=HomeNet"
 expect_text "keymgmt=WPA-PSK"
@@ -71,38 +72,19 @@ case "$LAST_OUT" in
     *"correct horse"*) fail "--check leaked the PSK" ;;
 esac
 
-root=$(write_conf open_eap_wep <<'EOF'
+# Open networks are explicitly supported (NONE); WPA-PSK is the shared
+# configuration mode for WPA/WPA2-Personal, negotiated against the AP.
+root=$(write_conf open <<'EOF'
 network {
     ssid = "Cafe_Guest"
     keymgmt = NONE
 }
-network {
-    ssid = "CorpNet"
-    keymgmt = WPA-EAP
-    identity = "user@example.com"
-    password = "eap-secret-value"
-    phase1 = "peapver=0"
-    phase2 = "auth=MSCHAPV2"
-}
-network {
-    ssid = "Legacy"
-    keymgmt = WEP
-    wep_key0 = "abcde"
-    wep_tx_idx = 0
-}
 EOF
 )
 expect_status 0 "$WIRELESSD" --root "$root" --check
-expect_text "networks: 3"
+expect_text "networks: 1"
 expect_text "ssid=Cafe_Guest"
 expect_text "keymgmt=NONE"
-expect_text "ssid=CorpNet"
-expect_text "keymgmt=WPA-EAP"
-expect_text "ssid=Legacy"
-expect_text "keymgmt=WEP"
-case "$LAST_OUT" in
-    *"eap-secret-value"*) fail "--check leaked the EAP password" ;;
-esac
 
 # Raw 64-hex PSK, BSSID pinning, periodic scanning.
 root=$(write_conf rawpsk <<'EOF'
@@ -121,6 +103,7 @@ expect_text "scan_mode: periodic"
 expect_text "scan_interval: 120"
 expect_text "autoreconnect: no"
 expect_text "bssid=aa:bb:cc:dd:ee:ff"
+expect_text "keymgmt=WPA-PSK"
 
 # ---- uinit-wirelessd: rejected configuration ----------------------------
 bad() {
@@ -154,20 +137,27 @@ bad bad_bssid      "bssid must be"             'network {
     bssid = not-a-mac
     psk = "password123"
 }'
-bad bad_keymgmt    "keymgmt must be"           'network {
+bad bad_keymgmt    "keymgmt must be WPA-PSK or NONE" 'network {
     ssid = "X"
     keymgmt = WPS
 }'
-bad eap_no_id      "EAP network needs identity" 'network {
-    ssid = "X"
+bad reject_wep     "WEP is unsupported by the built-in backend" 'network {
+    ssid = "Legacy"
+    keymgmt = WEP
+}'
+bad reject_wep_key "WEP settings are unsupported by the built-in backend" 'network {
+    ssid = "Legacy"
+    wep_key0 = "abcde"
+}'
+bad reject_eap     "WPA-EAP is unsupported by the built-in backend" 'network {
+    ssid = "CorpNet"
     keymgmt = WPA-EAP
 }'
-bad bad_wep_idx    "wep_tx_idx must be"        'network {
-    ssid = "X"
-    keymgmt = WEP
-    wep_key0 = "abcde"
-    wep_tx_idx = 9
+bad reject_eap_fields "WPA-EAP settings are unsupported by the built-in backend" 'network {
+    ssid = "CorpNet"
+    identity = "user@example.com"
 }'
+bad removed_supplicant "supplicant setting removed" 'supplicant = /usr/sbin/wpa_supplicant'
 bad unknown_net    "unknown network key"       'network {
     ssid = "X"
     frobnicate = yes

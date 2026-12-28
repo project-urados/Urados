@@ -1,0 +1,46 @@
+/home/ubuntu/Urados/network/vendor/hostap/embedded/build/wpa_supplicant/notify.o: \
+ notify.c \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/includes.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/build_config.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/os.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/wpa_debug.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/wpabuf.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/wpa_ctrl.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/nan_de.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/nan_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/list.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/proximity_ranging.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/wpa_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_11_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/crypto/crypto.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/wps/wps_defs.h \
+ config.h config_ssid.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/eap_peer/eap_config.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/wps/wps.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_11_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/wps/wps_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/ieee802_11_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/defs.h \
+ wpa_supplicant_i.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/utils/bitfield.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/sae.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/dpp.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/crypto/sha384.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/eapol_supp/eapol_supp_sm.h \
+ wmm_ac.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/drivers/driver.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/wpa_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/nan_defs.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/pasn/pasn_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/nan/nan.h \
+ wps_supplicant.h binder/binder.h dbus/dbus_common.h dbus/dbus_new.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/p2p/p2p.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/rsn_supp/wpa.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/common/eapol_common.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/rsn_supp/pmksa_cache.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/fst/fst.h \
+ /home/ubuntu/Urados/network/vendor/hostap/embedded/src/crypto/tls.h \
+ bss.h driver_i.h scan.h p2p_supplicant.h sme.h notify.h

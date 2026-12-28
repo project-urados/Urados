@@ -4,7 +4,7 @@ The root build covers independently buildable native C components:
 
 - **Package manager (`pkg_mgr/`)** — builds `urpkg` and `urdev`.
 - **Uinit (`init/`)** — builds the `uinit` init system.
-- **Network stack (`network/`)** — builds `uinit-netd` (link/IPv4+IPv6 manager), `uinit-resolved` (loopback DNS forwarder), `uinit-wirelessd` (wireless association via external `wpa_supplicant`), and `uinit-wlan-scan` (optional nl80211 scan helper; omit with `WITHOUT_LIBNL_SCAN=1`).
+- **Network stack (`network/`)** — builds `uinit-netd` (link/IPv4+IPv6 manager), `uinit-resolved` (loopback DNS forwarder), `uinit-wirelessd` (embedded hostap station engine for WPA/WPA2-Personal and open Wi-Fi; dynamically linked to libnl and OpenSSL `libcrypto`), and `uinit-wlan-scan` (optional nl80211 scan helper; omit with `WITHOUT_LIBNL_SCAN=1`). No external `wpa_supplicant` executable is required.
 
 The repository also contains an independent service-management component:
 
@@ -32,15 +32,15 @@ Uinit additionally requires the util-linux `libblkid` development package (`blki
 `usysctl` requires the libxml2 development package (`libxml-2.0`). Its
 component Makefile is invoked by the root `make` targets.
 
-The network component uses the C standard library and Linux UAPI headers,
-plus OpenSSL `libcrypto`, which `uinit-resolved` links for DNSSEC
-signature verification (the same library `pkg_mgr` already uses).
-`uinit-wirelessd` vendors only the BSD-3-Clause hostap `wpa_ctrl` client
-(see `network/THIRD-PARTY-LICENSES.md`); `uinit-wlan-scan` links libnl
-(LGPL-2.1) dynamically and is the only libnl consumer — static libnl
-linking is refused by the build. Its
-end-to-end test needs unprivileged user and network namespaces
-(`unshare -rn`) and skips when they are unavailable.
+The network component uses the C standard library and Linux UAPI headers.
+`uinit-resolved` and the embedded hostap station engine in `uinit-wirelessd`
+link OpenSSL `libcrypto` dynamically. The wireless daemon embeds hostap’s
+BSD-3-Clause station-engine source and dynamically links libnl for nl80211;
+the standalone scan helper also links libnl. libnl is LGPL-2.1, so static
+libnl linking is refused by the build. Upstream notices and the source subset
+are documented in `network/THIRD-PARTY-LICENSES.md`. The network end-to-end
+test needs unprivileged user and network namespaces (`unshare -rn`) and skips
+when they are unavailable.
 
 ### Debian or Ubuntu
 

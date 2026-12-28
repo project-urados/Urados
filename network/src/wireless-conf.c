@@ -1,45 +1,8 @@
 /*
- * wireless-conf.c - parsing for wirelessd.conf and rendering of the
- * wpa_supplicant.conf that uinit-wirelessd generates from it.
- *
- * wirelessd.conf is line oriented, "key = value", with '#' comments,
- * mirroring netd.conf (see conf.c). Network profiles use a wpa-style
- * block syntax:
- *
- *   interface = auto            # "auto" or a name such as wlan0
- *   supplicant = /usr/sbin/wpa_supplicant   # optional; PATH search if omitted
- *   connect_timeout = 30        # seconds to wait for association (5..180)
- *   scan_mode = on-demand       # or "periodic"
- *   scan_interval = 60          # seconds between scans when periodic (10..3600)
- *   autoreconnect = yes         # reconnect after roaming loss (default yes)
- *
- *   network {
- *       ssid = "HomeNet"
- *       psk = "correct horse battery staple"
- *       priority = 10
- *   }
- *
- *   network {
- *       ssid = "Cafe_Guest"
- *       keymgmt = NONE          # open network
- *   }
- *
- *   network {
- *       ssid = "CorpNet"
- *       keymgmt = WPA-EAP
- *       identity = "user@example.com"
- *       password = "..."
- *       phase1 = "peapver=0"
- *       phase2 = "auth=MSCHAPV2"
- *   }
- *
- * Rules enforced at load time mirror netd.conf: unknown keys are errors
- * reported with a line number, each network needs an ssid, PSK networks
- * need a psk of 8..63 characters (or a 64-hex-digit raw PSK), EAP
- * networks need an identity, and at most UW_MAX_NETWORKS profiles are
- * accepted. The rendered wpa_supplicant.conf is never edited by hand;
- * wirelessd regenerates it on every start so the on-disk secrets match
- * wirelessd.conf exactly.
+ * wireless-conf.c - parse wirelessd.conf and render hostap engine config.
+ * The initial built-in backend supports WPA/WPA2-Personal and open networks;
+ * WEP, WPA-EAP, and external-supplicant settings are rejected explicitly.
+ * Secret-bearing runtime config is generated atomically with mode 0600.
  */
 #include "uinit-wireless.h"
 
@@ -73,8 +36,8 @@ static int set_error(char *err, size_t errlen, int line, const char *msg)
 	return -EINVAL;
 }
 
-/* SSIDs are 0..32 octets; an empty SSID is only meaningful for hidden
- * networks, which wirelessd.conf does not express, so it is rejected. */
+/* SSIDs are 1..32 octets; the line-oriented config does not express an empty
+ * SSID, and CR/LF cannot be represented inside a value. */
 int uw_validate_ssid(const char *s, size_t len)
 {
 	size_t i;
@@ -82,7 +45,7 @@ int uw_validate_ssid(const char *s, size_t len)
 	if (len == 0 || len > UW_SSID_MAX)
 		return -EINVAL;
 	for (i = 0; i < len; i++) {
-		if (s[i] == '"' || s[i] == '\n' || s[i] == '\r')
+		if (s[i] == '\n' || s[i] == '\r')
 			return -EINVAL;
 	}
 	return 0;
@@ -219,14 +182,6 @@ static int finish_network(struct uw_network *n, int line, char *err,
 					 "psk must be 8..63 characters or 64 hex digits");
 		break;
 	}
-	case UW_KEYMGMT_WEP:
-		if (!n->wep_key0[0])
-			return set_error(err, errlen, line, "WEP network needs wep_key0");
-		break;
-	case UW_KEYMGMT_EAP:
-		if (!n->identity[0])
-			return set_error(err, errlen, line, "EAP network needs identity");
-		break;
 	case UW_KEYMGMT_OPEN:
 		break;
 	}
@@ -313,38 +268,35 @@ static int parse_conf_text(char *text, struct uw_config *c, char *err,
 							 "bad interface name");
 				snprintf(c->ifname, sizeof(c->ifname), "%s", value);
 			} else if (!strcmp(key, "supplicant")) {
-				if (!*value || strlen(value) >= sizeof(c->supplicant))
-					return set_error(err, errlen, lineno,
-							 "bad supplicant path");
-				snprintf(c->supplicant, sizeof(c->supplicant),
-					 "%s", value);
-			} else if (!strcmp(key, "connect_timeout")) {
-				if (parse_uint_range(value, 5, 180,
-						     &c->connect_timeout) < 0)
-					return set_error(err, errlen, lineno,
-							 "connect_timeout must be 5..180");
-			} else if (!strcmp(key, "scan_mode")) {
-				if (!strcmp(value, "on-demand") ||
-				    !strcmp(value, "ondemand"))
-					c->scan_mode = UW_SCAN_ON_DEMAND;
-				else if (!strcmp(value, "periodic"))
-					c->scan_mode = UW_SCAN_PERIODIC;
-				else
-					return set_error(err, errlen, lineno,
-							 "scan_mode must be on-demand or periodic");
-			} else if (!strcmp(key, "scan_interval")) {
-				if (parse_uint_range(value, 10, 3600,
-						     &c->scan_interval) < 0)
-					return set_error(err, errlen, lineno,
-							 "scan_interval must be 10..3600");
-			} else if (!strcmp(key, "autoreconnect")) {
-				if (parse_bool(value, &c->autoreconnect) < 0)
-					return set_error(err, errlen, lineno,
-							 "autoreconnect must be yes or no");
-			} else {
-				return set_error(err, errlen, lineno, "unknown key");
-			}
-			continue;
+				return set_error(err, errlen, lineno,
+						 "supplicant setting removed; wirelessd uses its built-in engine");
+		} else if (!strcmp(key, "connect_timeout")) {
+			if (parse_uint_range(value, 5, 180,
+					     &c->connect_timeout) < 0)
+				return set_error(err, errlen, lineno,
+						 "connect_timeout must be 5..180");
+		} else if (!strcmp(key, "scan_mode")) {
+			if (!strcmp(value, "on-demand") ||
+			    !strcmp(value, "ondemand"))
+				c->scan_mode = UW_SCAN_ON_DEMAND;
+			else if (!strcmp(value, "periodic"))
+				c->scan_mode = UW_SCAN_PERIODIC;
+			else
+				return set_error(err, errlen, lineno,
+						 "scan_mode must be on-demand or periodic");
+		} else if (!strcmp(key, "scan_interval")) {
+			if (parse_uint_range(value, 10, 3600,
+					     &c->scan_interval) < 0)
+				return set_error(err, errlen, lineno,
+						 "scan_interval must be 10..3600");
+		} else if (!strcmp(key, "autoreconnect")) {
+			if (parse_bool(value, &c->autoreconnect) < 0)
+				return set_error(err, errlen, lineno,
+						 "autoreconnect must be yes or no");
+		} else {
+			return set_error(err, errlen, lineno, "unknown key");
+		}
+		continue;
 		}
 
 		/* Inside a network block. */
@@ -379,44 +331,22 @@ static int parse_conf_text(char *text, struct uw_config *c, char *err,
 			else if (!strcmp(value, "NONE") || !strcmp(value, "none"))
 				cur->keymgmt = UW_KEYMGMT_OPEN;
 			else if (!strcmp(value, "WEP") || !strcmp(value, "wep"))
-				cur->keymgmt = UW_KEYMGMT_WEP;
+				return set_error(err, errlen, lineno,
+						 "WEP is unsupported by the built-in backend");
 			else if (!strcmp(value, "WPA-EAP") || !strcmp(value, "eap"))
-				cur->keymgmt = UW_KEYMGMT_EAP;
+				return set_error(err, errlen, lineno,
+						 "WPA-EAP is unsupported by the built-in backend");
 			else
 				return set_error(err, errlen, lineno,
-						 "keymgmt must be WPA-PSK, NONE, WEP or WPA-EAP");
-		} else if (!strcmp(key, "wep_key0")) {
-			if (strlen(value) >= sizeof(cur->wep_key0))
-				return set_error(err, errlen, lineno,
-						 "wep_key0 too long");
-			snprintf(cur->wep_key0, sizeof(cur->wep_key0), "%s", value);
-		} else if (!strcmp(key, "wep_tx_idx")) {
-			int idx;
-
-			if (parse_int_range(value, 0, 3, &idx) < 0)
-				return set_error(err, errlen, lineno,
-						 "wep_tx_idx must be 0..3");
-			cur->wep_tx_idx = (uint8_t)idx;
-		} else if (!strcmp(key, "identity")) {
-			if (strlen(value) >= sizeof(cur->identity))
-				return set_error(err, errlen, lineno,
-						 "identity too long");
-			snprintf(cur->identity, sizeof(cur->identity), "%s", value);
-		} else if (!strcmp(key, "password")) {
-			if (strlen(value) >= sizeof(cur->password))
-				return set_error(err, errlen, lineno,
-						 "password too long");
-			snprintf(cur->password, sizeof(cur->password), "%s", value);
-		} else if (!strcmp(key, "phase1")) {
-			if (strlen(value) >= sizeof(cur->phase1))
-				return set_error(err, errlen, lineno,
-						 "phase1 too long");
-			snprintf(cur->phase1, sizeof(cur->phase1), "%s", value);
-		} else if (!strcmp(key, "phase2")) {
-			if (strlen(value) >= sizeof(cur->phase2))
-				return set_error(err, errlen, lineno,
-						 "phase2 too long");
-			snprintf(cur->phase2, sizeof(cur->phase2), "%s", value);
+						 "keymgmt must be WPA-PSK or NONE");
+		} else if (!strcmp(key, "wep_key0") ||
+			   !strcmp(key, "wep_tx_idx")) {
+			return set_error(err, errlen, lineno,
+					 "WEP settings are unsupported by the built-in backend");
+		} else if (!strcmp(key, "identity") || !strcmp(key, "password") ||
+			   !strcmp(key, "phase1") || !strcmp(key, "phase2")) {
+			return set_error(err, errlen, lineno,
+					 "WPA-EAP settings are unsupported by the built-in backend");
 		} else if (!strcmp(key, "priority")) {
 			if (parse_int_range(value, 0, 1000, &cur->priority) < 0)
 				return set_error(err, errlen, lineno,
@@ -473,18 +403,50 @@ static int appendf(char *buf, size_t size, size_t *off, const char *fmt, ...)
 	return 0;
 }
 
-int uw_render_supplicant_conf(const struct uw_config *c, char *buf,
-			      size_t size, size_t *len)
+/* hostap decodes P-quoted SSIDs with printf_decode(). Escape bytes that
+ * would otherwise terminate or alter the generated configuration value. */
+static int append_pquoted(char *buf, size_t size, size_t *off,
+			  const char *value)
+{
+	const unsigned char *p = (const unsigned char *)value;
+	int r;
+
+	if ((r = appendf(buf, size, off, "P\"")) < 0)
+		return r;
+	for (; *p; p++) {
+		const char *escape = NULL;
+
+		switch (*p) {
+		case '"': escape = "\\\""; break;
+		case '\\': escape = "\\\\"; break;
+		case '\n': escape = "\\n"; break;
+		case '\r': escape = "\\r"; break;
+		case '\t': escape = "\\t"; break;
+		case '\033': escape = "\\e"; break;
+		default: break;
+		}
+		if (escape)
+			r = appendf(buf, size, off, "%s", escape);
+		else if (*p >= 32 && *p <= 126)
+			r = appendf(buf, size, off, "%c", *p);
+		else
+			r = appendf(buf, size, off, "\\x%02x", (unsigned int)*p);
+		if (r < 0)
+			return r;
+	}
+	return appendf(buf, size, off, "\"");
+}
+
+int uw_render_engine_conf(const struct uw_config *c, char *buf, size_t size,
+			  size_t *len)
 {
 	size_t off = 0;
 	int i, r;
 
 	if ((r = appendf(buf, size, &off,
-			 "# Generated by uinit-wirelessd from wirelessd.conf.\n"
+			 "# Generated by uinit-wirelessd for the embedded hostap engine.\n"
 			 "# Do not edit; changes here are overwritten on start.\n"
 			 "ctrl_interface=%s\n"
-			 "ctrl_interface_group=netdev\n"
-			 "update_config=0\n"
 			 "ap_scan=1\n",
 			 UW_CTRL_DIR_REL)) < 0)
 		return r;
@@ -497,7 +459,11 @@ int uw_render_supplicant_conf(const struct uw_config *c, char *buf,
 
 		if ((r = appendf(buf, size, &off, "\nnetwork={\n")) < 0)
 			return r;
-		if ((r = appendf(buf, size, &off, "\tssid=\"%s\"\n", n->ssid)) < 0)
+		if ((r = appendf(buf, size, &off, "\tssid=")) < 0)
+			return r;
+		if ((r = append_pquoted(buf, size, &off, n->ssid)) < 0)
+			return r;
+		if ((r = appendf(buf, size, &off, "\n")) < 0)
 			return r;
 		if (n->bssid_set) {
 			if (uw_format_bssid(n->bssid, bssid, sizeof(bssid)) < 0)
@@ -510,45 +476,19 @@ int uw_render_supplicant_conf(const struct uw_config *c, char *buf,
 			if ((r = appendf(buf, size, &off, "\tkey_mgmt=NONE\n")) < 0)
 				return r;
 			break;
-		case UW_KEYMGMT_WEP:
-			if ((r = appendf(buf, size, &off,
-					 "\tkey_mgmt=NONE\n"
-					 "\twep_key0=\"%s\"\n"
-					 "\twep_tx_idx=%u\n",
-					 n->wep_key0, n->wep_tx_idx)) < 0)
-				return r;
-			break;
-		case UW_KEYMGMT_EAP:
-			if ((r = appendf(buf, size, &off,
-					 "\tkey_mgmt=WPA-EAP\n"
-					 "\tidentity=\"%s\"\n",
-					 n->identity)) < 0)
-				return r;
-			if (n->password[0] &&
-			    (r = appendf(buf, size, &off, "\tpassword=\"%s\"\n",
-					 n->password)) < 0)
-				return r;
-			if (n->phase1[0] &&
-			    (r = appendf(buf, size, &off, "\tphase1=\"%s\"\n",
-					 n->phase1)) < 0)
-				return r;
-			if (n->phase2[0] &&
-			    (r = appendf(buf, size, &off, "\tphase2=\"%s\"\n",
-					 n->phase2)) < 0)
-				return r;
-			break;
 		case UW_KEYMGMT_PSK:
 		default:
 			/* A 64-hex-digit value is a raw PSK and must not be
 			 * quoted; anything else is a passphrase. */
-			if (strlen(n->psk) == 64 && is_hex_string(n->psk, 64)) {
-				if ((r = appendf(buf, size, &off, "\tpsk=%s\n",
-						 n->psk)) < 0)
-					return r;
-			} else if ((r = appendf(buf, size, &off, "\tpsk=\"%s\"\n",
-						n->psk)) < 0) {
-				return r;
-			}
+				if (strlen(n->psk) == 64 && is_hex_string(n->psk, 64)) {
+					if ((r = appendf(buf, size, &off, "\tpsk=%s\n",
+							 n->psk)) < 0)
+						return r;
+				} else {
+					if ((r = appendf(buf, size, &off, "\tpsk=\"%s\"\n",
+							 n->psk)) < 0)
+						return r;
+				}
 			break;
 		}
 		if (n->scan_ssid &&

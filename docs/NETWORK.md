@@ -8,19 +8,20 @@ wired Ethernet or wireless link and forward DNS queries.
   IPv4 comes from DHCPv4 or static settings; IPv6 comes from SLAAC
   (Router Advertisements with RDNSS) or static settings. It installs the
   addresses and default routes, and publishes the upstream DNS servers.
-- `uinit-wirelessd` owns wireless association: it drives the system
-  `wpa_supplicant` over its control interface and publishes association
-  state. See [the wireless guide](WIRELESS.md). Netd then configures the
-  wireless interface exactly like a wired one.
+- `uinit-wirelessd` owns wireless association through an embedded hostap
+  station engine for WPA/WPA2-Personal and open networks; WEP and WPA-EAP are
+  rejected. It publishes association state without requiring an external
+  `wpa_supplicant` executable. See [the wireless guide](WIRELESS.md). Netd
+  then configures the wireless interface exactly like a wired one.
 - `uinit-resolved` is a loopback DNS forwarder. It listens on
   `127.0.0.53:53` by default and relays each query to the upstream servers
   that `uinit-netd` published (IPv4 or IPv6).
 
-Scope of this release: dual-stack, one active link at a time. Wired
-Ethernet is handled by `uinit-netd` directly; wireless station mode is
-handled by `uinit-wirelessd` + external `wpa_supplicant` (see
-[WIRELESS.md](WIRELESS.md) for the license boundary). DHCPv6 is not
-implemented.
+Scope of this release: dual-stack, one active link at a time. Wired Ethernet
+is handled by `uinit-netd` directly; wireless station association is handled
+in-process by `uinit-wirelessd` (see [WIRELESS.md](WIRELESS.md) for its
+supported security modes, dynamic library dependencies, and upstream notices).
+DHCPv6 is not implemented.
 
 ## Build and test
 
@@ -31,11 +32,13 @@ make network
 make -C network test
 ```
 
-`make -C network test` runs three suites:
+`make -C network test` runs four suites:
 
 | Suite | What it checks | Host impact |
 | --- | --- | --- |
 | `test_units.sh` | Option parsing, config parsing, rejected configs | None (`--check` only) |
+| `test_wireless_units.sh` | Wireless option/config parsing, supported and rejected security modes | None (`--check` only) |
+| `test_wireless_e2e.sh` | Hostap parses the generated SSID/PSK profile, then exercises startup/shutdown without Wi-Fi hardware or an external supplicant | None (temporary `--root`) |
 | `test_e2e.sh` | DHCPv4, SLAAC, DNS forwarding, renewal, carrier loss, SIGTERM cleanup, static dual-stack, `ipv6 = off` | None (runs in a private `unshare -rn` namespace) |
 
 `test_e2e.sh` skips with status 0 when unprivileged network namespaces are

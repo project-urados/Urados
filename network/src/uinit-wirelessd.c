@@ -1,29 +1,8 @@
 /*
  * uinit-wirelessd - Urados wireless association manager.
- *
- * Lifecycle, run in the foreground so Uinit can supervise it:
- *
- *   1. Read wirelessd.conf (optional; defaults to scan-only with no
- *      configured networks).
- *   2. Generate wpa_supplicant.conf (mode 0600) from the configured
- *      networks and start the system wpa_supplicant as a child process.
- *   3. Monitor the supplicant control interface for CTRL-EVENT-CONNECTED
- *      / DISCONNECTED. On association, publish wireless-state.conf
- *      (interface, SSID, BSSID, frequency, RSSI) below run/network/.
- *      uinit-netd does not read it today (see docs/WIRELESS.md for the
- *      handoff); it is the stable contract for netd integration and for
- *      operators.
- *   4. Optionally scan periodically while disconnected (scan_mode =
- *      periodic) so wpa_supplicant can roam to a configured network.
- *      On-demand scanning is done with `uinit-wlan-scan` or wpa_cli.
- *   5. If wpa_supplicant exits, restart it with exponential backoff.
- *   6. On SIGTERM/SIGINT, terminate the supplicant, remove the state
- *      file, and exit 0.
- *
- * License boundary: this daemon links only the vendored BSD-3-Clause
- * wpa_ctrl client (network/vendor/hostap/) and libc. It does not link
- * libnl (LGPL-2.1) or any wpa_supplicant code. The supplicant is an
- * external process speaking a documented Unix-socket protocol. See
+ * The pinned BSD-licensed hostap station engine runs in a worker thread;
+ * this daemon owns process signals and publishes association state.
+ * Runtime dependencies libnl and libcrypto are dynamically linked. See
  * docs/WIRELESS.md and network/THIRD-PARTY-LICENSES.md.
  */
 #include "uinit-wireless.h"
@@ -34,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define WIRELESSD_VERSION      "0.1.0"
+#define WIRELESSD_VERSION      "0.2.0"
 #define WIRELESSD_TICK_MS      250
 #define WIRELESSD_BACKOFF_MIN_MS 1000
 #define WIRELESSD_BACKOFF_MAX_MS 30000
@@ -62,7 +41,7 @@ static void usage(FILE *out)
 		"\n"
 		"  --root DIR  read config and write state below DIR (staging/tests)\n"
 		"  --check     validate wirelessd.conf and exit without touching the network\n"
-		"  -v          trace association and supplicant handling\n");
+		"  -v          trace association and engine handling\n");
 }
 
 static int load_config(struct wirelessd *d, char *err, size_t errlen)
@@ -80,10 +59,6 @@ static const char *keymgmt_name(enum uw_keymgmt k)
 	switch (k) {
 	case UW_KEYMGMT_OPEN:
 		return "NONE";
-	case UW_KEYMGMT_WEP:
-		return "WEP";
-	case UW_KEYMGMT_EAP:
-		return "WPA-EAP";
 	default:
 		return "WPA-PSK";
 	}
@@ -94,7 +69,7 @@ static void print_config(const struct uw_config *c)
 	int i;
 
 	printf("interface: %s\n", c->ifname);
-	printf("supplicant: %s\n", c->supplicant[0] ? c->supplicant : "(PATH search)");
+	printf("engine: built-in hostap (WPA/WPA2-Personal, open)\n");
 	printf("connect_timeout: %u\n", c->connect_timeout);
 	printf("scan_mode: %s\n",
 	       c->scan_mode == UW_SCAN_PERIODIC ? "periodic" : "on-demand");
@@ -118,7 +93,7 @@ static void print_config(const struct uw_config *c)
 	}
 }
 
-static int write_supplicant_conf(struct wirelessd *d)
+static int write_engine_conf(struct wirelessd *d)
 {
 	static char text[UW_CONF_MAX];
 	char ctrl_abs[UW_PATH_MAX];
@@ -127,12 +102,11 @@ static int write_supplicant_conf(struct wirelessd *d)
 
 	if (unet_join_path(ctrl_abs, sizeof(ctrl_abs), d->root, UW_CTRL_DIR_REL) < 0)
 		return -ENAMETOOLONG;
-	r = uw_render_supplicant_conf(&d->cfg, text, sizeof(text), &len);
+	r = uw_render_engine_conf(&d->cfg, text, sizeof(text), &len);
 	if (r < 0)
 		return r;
-	/* The renderer emits the relative ctrl_interface for --check
-	 * readability; the file wpa_supplicant actually reads needs the
-	 * absolute path below --root. Rewrite that one line. */
+	/* The renderer emits a relative control path for readability; the
+	 * embedded engine needs the absolute path below --root. */
 	{
 		char *p = strstr(text, "ctrl_interface=" UW_CTRL_DIR_REL "\n");
 		char repl[UW_PATH_MAX + 32];
@@ -154,7 +128,7 @@ static int write_supplicant_conf(struct wirelessd *d)
 	}
 	if (unet_mkdirs(d->run_dir, 0755) < 0)
 		unet_log("warning: cannot create %s", d->run_dir);
-	/* Mode 0600: the generated file carries PSKs and EAP passwords. */
+	/* Mode 0600: the generated engine config carries PSKs. */
 	return unet_write_file_atomic(d->conf_path, text, len, 0600);
 }
 
@@ -181,11 +155,11 @@ static void publish_state(struct wirelessd *d)
 			 st.ssid[0] ? st.ssid : "(none)");
 }
 
-static void start_supplicant(struct wirelessd *d)
+static void start_engine(struct wirelessd *d)
 {
 	int r;
 
-	r = write_supplicant_conf(d);
+	r = write_engine_conf(d);
 	if (r < 0) {
 		unet_log("cannot write %s: %s", d->conf_path, strerror(-r));
 		return;
@@ -193,7 +167,7 @@ static void start_supplicant(struct wirelessd *d)
 	r = uw_supplicant_start(&d->cfg, d->root, d->conf_path, d->ctrl_dir,
 				&d->sup);
 	if (r < 0) {
-		unet_log("cannot start wpa_supplicant: %s; will retry",
+		unet_log("cannot start embedded hostap engine: %s; will retry",
 			 strerror(-r));
 		d->sup = NULL;
 		d->next_restart_ms = unet_mono_ms() + d->backoff_ms;
@@ -207,7 +181,7 @@ static void start_supplicant(struct wirelessd *d)
 	publish_state(d);
 }
 
-static void stop_supplicant(struct wirelessd *d)
+static void stop_engine(struct wirelessd *d)
 {
 	if (d->sup) {
 		uw_supplicant_stop(d->sup);
@@ -217,12 +191,11 @@ static void stop_supplicant(struct wirelessd *d)
 	d->connect_deadline_ms = 0;
 }
 
-/* Tear down a dead supplicant (already reaped by uw_supplicant_alive)
- * and schedule its restart with exponential backoff. */
-static void handle_supplicant_exit(struct wirelessd *d)
+/* Tear down an exited engine worker and schedule its restart with backoff. */
+static void handle_engine_exit(struct wirelessd *d)
 {
-	unet_log("wpa_supplicant gone; restarting in %d ms", d->backoff_ms);
-	stop_supplicant(d);
+	unet_log("embedded hostap engine exited; restarting in %d ms", d->backoff_ms);
+	stop_engine(d);
 	unet_remove_file(d->state_path);
 	d->next_restart_ms = unet_mono_ms() + d->backoff_ms;
 	if (d->backoff_ms < WIRELESSD_BACKOFF_MAX_MS)
@@ -236,12 +209,12 @@ static void step(struct wirelessd *d)
 
 	if (!d->sup) {
 		if (now >= d->next_restart_ms)
-			start_supplicant(d);
+			start_engine(d);
 		return;
 	}
 
 	if (!uw_supplicant_alive(d->sup)) {
-		handle_supplicant_exit(d);
+		handle_engine_exit(d);
 		return;
 	}
 
@@ -255,11 +228,8 @@ static void step(struct wirelessd *d)
 			uw_supplicant_reconnect(d->sup);
 	}
 
-	/* connect_timeout: while we expect an association (networks are
-	 * configured and we are not connected), enforce the operator's
-	 * deadline. On expiry, log and re-issue REASSOCIATE so a stuck
-	 * association attempt gets a fresh start; the supplicant itself
-	 * remains authoritative for each individual attempt. */
+	/* connect_timeout: log and re-issue REASSOCIATE if association remains
+	 * pending; the hostap engine remains authoritative for each attempt. */
 	if (d->cfg.nnets > 0 && !connected) {
 		if (d->connect_deadline_ms == 0)
 			d->connect_deadline_ms =
@@ -307,7 +277,7 @@ static int run(struct wirelessd *d)
 		unet_sleep_ms(50);
 	}
 
-	stop_supplicant(d);
+	stop_engine(d);
 	unet_remove_file(d->state_path);
 	unet_log("stopped");
 	return 0;
@@ -347,7 +317,7 @@ int main(int argc, char **argv)
 	}
 
 	if (unet_join_path(d.conf_path, sizeof(d.conf_path), d.root,
-			   UW_SUPP_CONF_REL) < 0 ||
+			   UW_ENGINE_CONF_REL) < 0 ||
 	    unet_join_path(d.ctrl_dir, sizeof(d.ctrl_dir), d.root,
 			   UW_CTRL_DIR_REL) < 0 ||
 	    unet_join_path(d.run_dir, sizeof(d.run_dir), d.root,
