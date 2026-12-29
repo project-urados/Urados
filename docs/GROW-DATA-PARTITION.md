@@ -1,8 +1,28 @@
 # Growing the existing Urados data partition
 
-`grow-ext4-partition` is a small C utility for expanding the existing ext4 partition whose filesystem UUID is `7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9` (the supplied `/dev/sda8`, PARTLABEL `data`). The UUID is compiled into the tool as a guard: it refuses a device with any other filesystem UUID or type. `--device` lets you provide the current device node if Linux assigned it a different name; it does not relax the UUID check.
+Unattended, every-boot growth lives in
+[`initvendorfs`](INITVENDORFS.md) (`grow-ext4-early`): it runs from the
+read-only vendor partition before `/data` is mounted, detects whether there
+is enough free space, grows only when needed, and resumes after an
+interruption. This page covers using the same grower by hand on a running
+system, where an operator wants a preview first.
 
-The utility never formats, shrinks, moves, or changes the partition's starting sector. It changes only the partition's end, then asks `resize2fs` to grow the ext4 filesystem to the enlarged partition. It defaults to retaining 16 MiB at the end of the disk; `--reserve-mib N` changes that reserve. If the existing partition already reaches as far as the requested target, the program safely does nothing rather than shrinking it.
+`grow-ext4-early` expands the existing ext4 partition whose filesystem UUID
+is `7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9` (PARTLABEL `data`). The UUID is
+compiled in as a guard (override with `--uuid` for images built with a
+different one): the grower refuses a device with any other filesystem UUID
+or a non-ext4 filesystem. `--device` lets you provide the current device
+node if Linux assigned it a different name; it does not relax the UUID
+check. With no `--device`, the grower finds the data partition by PARTLABEL,
+then by UUID.
+
+The grower never formats, shrinks, moves, or changes the partition's
+starting sector, and it refuses to grow a mounted filesystem. It changes
+only the partition's end (when free space follows it on the disk), then
+grows the ext4 filesystem to fill the enlarged partition and verifies the
+result. It defaults to retaining 16 MiB at the end of the disk;
+`--reserve-mib N` changes that reserve. If the partition already reaches
+the target and the filesystem already fills it, it does nothing.
 
 ## Build and prerequisites
 
@@ -10,34 +30,48 @@ Build from the repository root:
 
 ```sh
 make grow-data
+# or, by component name:
+make initvendorfs
 ```
 
-The C program is compiled with the normal C toolchain. At runtime, the target Linux system needs `blkid`, GNU Parted (`parted`), `partprobe`, and e2fsprogs (`resize2fs`).
+The C program needs only a C11 compiler (no libraries beyond libc). At
+runtime it parses GPT/MBR and the ext4 superblock directly — no `blkid`,
+`parted`, or `partprobe` needed — and execs only e2fsprogs' `resize2fs` by
+absolute path (`/sbin/resize2fs`, falling back to `/usr/sbin/resize2fs`).
 
-## Review, then apply
+## Preview, then grow
 
-First inspect the detected disk, partition geometry, and proposed target. This is a read-only preview and does not need root:
+First inspect the decision. This is read-only and does not need root:
 
 ```sh
-./tools/build/grow-ext4-partition
+./initvendorfs/build/grow-ext4-early --check
 ```
 
 If your device node differs, pass it explicitly:
 
 ```sh
-./tools/build/grow-ext4-partition --device /dev/sda8 --reserve-mib 16
+./initvendorfs/build/grow-ext4-early --device /dev/sda8 --reserve-mib 16 --check
 ```
 
-After verifying that the device is the intended disk and that the displayed target is appropriate, apply the change as root:
+After verifying the device and the proposed target, grow it as root (the
+partition must be unmounted; at boot, initvendorfs guarantees this by
+running before the `/data` mount):
 
 ```sh
-sudo ./tools/build/grow-ext4-partition --device /dev/sda8 --reserve-mib 16 --apply
+sudo ./initvendorfs/build/grow-ext4-early --device /dev/sda8 --reserve-mib 16
 ```
 
-Only use `--apply` after reviewing the dry run and ensuring you have a current backup. Keep the machine on reliable power and do not interrupt the operation. The tool does not check whether unrelated partitions occupy the proposed range; GNU Parted will reject an overlapping resize rather than overwrite another partition. If Parted reports an error (for example, because a GPT backup header or another partition needs separate attention), stop and inspect the partition table instead of forcing the operation.
+Keep the machine on reliable power and do not interrupt the operation. If
+another partition follows the data partition, the grower refuses rather
+than overlapping it. If a step cannot complete (for example the kernel
+could not reread the table), it stops, leaves the on-disk state resumable,
+and the next run — or the next boot — finishes only the remaining step.
+Never format or shrink the partition to recover; diagnose the reported
+error and rerun the grower.
 
-## If a step cannot complete
-
-The partition table is changed before `resize2fs` runs. If the kernel cannot reread the updated table, the utility stops before touching the filesystem and advises rebooting; after reboot, verify the layout and rerun the utility. If `resize2fs` itself fails, the partition may already be larger while the ext4 filesystem remains at its old size; do not format or shrink it. Diagnose the reported error, then run `sudo resize2fs /dev/sda8` (using the correct current device node) once the partition's larger size is visible to the kernel.
-
-This operation is designed to grow in place, but any partition-table edit carries data-loss risk if the device or layout is misidentified. The UUID check, dry-run default, and fixed partition start reduce that risk; they do not replace a backup or a review of the actual disk layout.
+This operation is designed to grow in place, but any partition-table edit
+carries data-loss risk if the device or layout is misidentified. The UUID
+check, `--check` preview, and fixed partition start reduce that risk; they
+do not replace a backup or a review of the actual disk layout. For the
+boot-time contract and failure table, see
+[`docs/INITVENDORFS.md`](INITVENDORFS.md).

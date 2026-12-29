@@ -9,7 +9,7 @@ The root build covers independently buildable native C components:
 The repository also contains an independent service-management component:
 
 - **usysctl (`usysctl/`)** — builds the `usysctl` service supervisor and local control client.
-- **Partition grow utility (`tools/`)** — builds `grow-ext4-partition`, which grows the existing Urados data partition and ext4 filesystem after an explicit `--apply`.
+- **Partition grow utility (`initvendorfs/`)** — builds `grow-ext4-early`, which grows the existing Urados data partition and ext4 filesystem at every boot (before `/data` is mounted). See [initvendorfs](INITVENDORFS.md).
 
 The repository root Makefile delegates to each component Makefile. A component target checks only that component's dependencies, so you can build Uinit without installing the package-manager libraries, or build the package manager without installing `libblkid`.
 
@@ -33,10 +33,13 @@ Uinit additionally requires the util-linux `libblkid` development package (`blki
 `usysctl` requires the libxml2 development package (`libxml-2.0`). Its
 component Makefile is invoked by the root `make` targets.
 
-The partition grow utility has no additional compile-time libraries. At
-runtime it uses `blkid`, GNU Parted (`parted`), `partprobe`, and e2fsprogs
-(`resize2fs`). See [the partition-growth guide](GROW-DATA-PARTITION.md) before
-using it; its default mode is a read-only preview.
+The partition grow utility (`grow-ext4-early`, in `initvendorfs/`) has no
+compile-time libraries beyond libc and is built static for the vendor
+partition (`make -C initvendorfs STATIC=1`). At runtime it parses GPT/MBR
+and the ext4 superblock directly and execs only `resize2fs` (by absolute
+path), because the read-only vendor partition ships no `blkid`, `parted`,
+or `partprobe`. See [initvendorfs](INITVENDORFS.md) and [the manual
+partition-growth guide](GROW-DATA-PARTITION.md).
 
 The network component uses the C standard library and Linux UAPI headers.
 `uinit-resolved` and the embedded hostap station engine in `uinit-wirelessd`
@@ -115,6 +118,7 @@ make network -j2
 
 # Build the UUID-guarded data-partition growth utility.
 make grow-data
+make initvendorfs
 ```
 
 The output files are:
@@ -125,7 +129,7 @@ The output files are:
 | `make uinit` | `init/build/uinit` |
 | `make usysctl` | `usysctl/build/usysctl` |
 | `make network` | `network/build/uinit-netd`, `network/build/uinit-resolved`, `network/build/uinit-wirelessd`, `network/build/uinit-wlan-scan` |
-| `make grow-data` | `tools/build/grow-ext4-partition` |
+| `make grow-data` / `make initvendorfs` | `initvendorfs/build/grow-ext4-early` |
 | `make` | all component binaries |
 
 The same commands can be run inside `pkg_mgr/` or `init/` when working on one

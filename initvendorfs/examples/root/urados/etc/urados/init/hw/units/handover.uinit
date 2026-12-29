@@ -1,0 +1,7 @@
+# Handover point: on a device, vendor boot ends here and the root's own
+# units take over (the root entry unit is run from the vendor entry unit
+# via an absolute path that resolves through the root mount). This staged
+# example instead runs a local stand-in so `uinit --root ... --check`
+# validates the whole vendor tree without a second filesystem.
+log initvendorfs: handing over to root units (staged example)
+run services.uinit

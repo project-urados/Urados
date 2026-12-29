@@ -1,0 +1,2 @@
+# Stand-in for the root filesystem's services unit in staged checks.
+log initvendorfs: root services would start here on a device

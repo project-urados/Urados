@@ -10,6 +10,7 @@ usysctl/build/
 sys-fw-manager/build/
 network/build/
 tools/build/
+initvendorfs/build/
 
 # SELinux policy build output
 selinux/build/
