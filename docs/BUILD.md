@@ -9,6 +9,7 @@ The root build covers independently buildable native C components:
 The repository also contains an independent service-management component:
 
 - **usysctl (`usysctl/`)** — builds the `usysctl` service supervisor and local control client.
+- **Partition grow utility (`tools/`)** — builds `grow-ext4-partition`, which grows the existing Urados data partition and ext4 filesystem after an explicit `--apply`.
 
 The repository root Makefile delegates to each component Makefile. A component target checks only that component's dependencies, so you can build Uinit without installing the package-manager libraries, or build the package manager without installing `libblkid`.
 
@@ -31,6 +32,11 @@ Uinit additionally requires the util-linux `libblkid` development package (`blki
 
 `usysctl` requires the libxml2 development package (`libxml-2.0`). Its
 component Makefile is invoked by the root `make` targets.
+
+The partition grow utility has no additional compile-time libraries. At
+runtime it uses `blkid`, GNU Parted (`parted`), `partprobe`, and e2fsprogs
+(`resize2fs`). See [the partition-growth guide](GROW-DATA-PARTITION.md) before
+using it; its default mode is a read-only preview.
 
 The network component uses the C standard library and Linux UAPI headers.
 `uinit-resolved` and the embedded hostap station engine in `uinit-wirelessd`
@@ -106,6 +112,9 @@ make usysctl -j2
 
 # Build only the network commands.
 make network -j2
+
+# Build the UUID-guarded data-partition growth utility.
+make grow-data
 ```
 
 The output files are:
@@ -116,6 +125,7 @@ The output files are:
 | `make uinit` | `init/build/uinit` |
 | `make usysctl` | `usysctl/build/usysctl` |
 | `make network` | `network/build/uinit-netd`, `network/build/uinit-resolved`, `network/build/uinit-wirelessd`, `network/build/uinit-wlan-scan` |
+| `make grow-data` | `tools/build/grow-ext4-partition` |
 | `make` | all component binaries |
 
 The same commands can be run inside `pkg_mgr/` or `init/` when working on one

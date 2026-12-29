@@ -9,6 +9,7 @@ init/build/
 usysctl/build/
 sys-fw-manager/build/
 network/build/
+tools/build/
 
 # SELinux policy build output
 selinux/build/
