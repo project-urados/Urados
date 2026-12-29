@@ -12,6 +12,7 @@ It provides system components and utilities, including the initial network stack
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
 - `uinit-netd` configures one link dual-stack (IPv4 via DHCP or static, IPv6 via SLAAC or static) and publishes its DNS servers. `uinit-resolved` is a loopback DNS forwarder for those servers. `uinit-wirelessd` embeds a hostap station engine for WPA/WPA2-Personal and open Wi-Fi networks; libnl and OpenSSL `libcrypto` remain dynamic dependencies, and no external `wpa_supplicant` executable is required. See [`docs/NETWORK.md`](docs/NETWORK.md) and [`docs/WIRELESS.md`](docs/WIRELESS.md).
 - `usysctl` supervises configured system services and provides a local command-line control interface.
+- `grow-ext4-partition` is a UUID-guarded, dry-run-first C utility for growing the existing Urados data partition and ext4 filesystem in place. See [`docs/GROW-DATA-PARTITION.md`](docs/GROW-DATA-PARTITION.md).
 
 A separate system-app class exists for administrator-approved components. System apps use a separate trust root and broader system command PATH, and run under a dedicated non-root account with their private group plus supplementary GID 0. This grants only ordinary root-group file permissions—not root's permission bypass—and the system app's own runtime tree remains root-owned and read/execute-only. They must be installed with `urpkg install --system`. See [`docs/PACKAGE-MANAGER.md`](docs/PACKAGE-MANAGER.md#system-apps).
 
@@ -63,6 +64,7 @@ A failed verification or extraction does not replace the previous complete runti
 | `ipc/setup-ipc-user.sh` | Creates the optional group-owned IPC runtime directory. |
 | `usysctl/` | Independent XML-configured service supervisor and control client. |
 | `network/` | C sources for `uinit-netd` (link and dual-stack manager), `uinit-resolved` (DNS forwarder), `uinit-wirelessd` (wireless association), and `uinit-wlan-scan` (optional nl80211 scan helper). |
+| `tools/grow-ext4-partition.c` | Safe, UUID-guarded utility for extending the existing data partition and ext4 filesystem. |
 | `docs/APP-SANDBOX.md` | Detailed filesystem, permission, process, and migration model. |
 | `docs/CODE-SIGNING.md` | Publisher, CA operator, and device administrator signing workflow. |
 | `docs/BUILD.md` | Dependencies, build modes, tests, installation, and static Uinit linking. |
@@ -82,6 +84,7 @@ make pyapp            # C-only PyApp compiler
 make uinit -j2        # Uinit only
 make usysctl -j2      # usysctl service supervisor and client only
 make network          # uinit-netd, uinit-resolved, uinit-wirelessd, uinit-wlan-scan
+make grow-data        # grow-ext4-partition utility
 ```
 
 The resulting binaries are placed in:

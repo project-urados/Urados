@@ -10,6 +10,7 @@
 #                     build only sys-fw-manager (firmware search path setter)
 #   make network      build uinit-netd, uinit-resolved, uinit-wirelessd
 #                     and (unless WITHOUT_LIBNL_SCAN=1) uinit-wlan-scan
+#   make grow-data    build the UUID-guarded ext4 partition growth utility
 #   make uinit STATIC_LIB=blkid
 #                     statically link Uinit's blkid library and dependencies
 #   make test         build, then run the end-to-end suite (needs passwordless
@@ -29,9 +30,10 @@ USYSCTL = usysctl
 SYSFW   = sys-fw-manager
 NETWORK = network
 PYAPP   = pyapp
+GROW    = tools
 TOOLS   = urpkg urdev
 
-all: pkg_mgr uinit usysctl sys-fw-manager network pyapp
+all: pkg_mgr uinit usysctl sys-fw-manager network pyapp grow-data
 
 pkg_mgr:
 	$(MAKE) -C $(PKG_MGR) all
@@ -51,14 +53,18 @@ sys-fw-manager:
 network:
 	$(MAKE) -C $(NETWORK) all
 
-test: pkg_mgr usysctl sys-fw-manager network pyapp
+grow-data:
+	$(MAKE) -C $(GROW) all
+
+test: pkg_mgr usysctl sys-fw-manager network pyapp grow-data
 	$(MAKE) -C $(PKG_MGR) test
 	$(MAKE) -C $(USYSCTL) test
 	$(MAKE) -C $(SYSFW) test
 	$(MAKE) -C $(NETWORK) test
 	$(MAKE) -C $(PYAPP) test
+	$(MAKE) -C $(GROW) test
 
-install: pkg_mgr usysctl sys-fw-manager network pyapp
+install: pkg_mgr usysctl sys-fw-manager network pyapp grow-data
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	for t in $(TOOLS); do \
 		install -m 0755 "$(PKG_MGR)/build/$$t" "$(DESTDIR)$(PREFIX)/bin/$$t" || exit 1; \
@@ -68,6 +74,7 @@ install: pkg_mgr usysctl sys-fw-manager network pyapp
 	install -m 0755 "$(SYSFW)/build/sys-fw-manager" "$(DESTDIR)$(PREFIX)/bin/sys-fw-manager"
 	install -m 0755 "$(NETWORK)/build/uinit-netd" "$(DESTDIR)$(PREFIX)/bin/uinit-netd"
 	install -m 0755 "$(NETWORK)/build/uinit-resolved" "$(DESTDIR)$(PREFIX)/bin/uinit-resolved"
+	install -m 0755 "$(GROW)/build/grow-ext4-partition" "$(DESTDIR)$(PREFIX)/bin/grow-ext4-partition"
 	install -m 0755 "$(NETWORK)/build/uinit-wirelessd" "$(DESTDIR)$(PREFIX)/bin/uinit-wirelessd"
 	if [ -f "$(NETWORK)/build/uinit-wlan-scan" ]; then \
 		install -m 0755 "$(NETWORK)/build/uinit-wlan-scan" "$(DESTDIR)$(PREFIX)/bin/uinit-wlan-scan"; \
@@ -89,5 +96,6 @@ clean:
 	$(MAKE) -C $(USYSCTL) clean
 	$(MAKE) -C $(SYSFW) clean
 	$(MAKE) -C $(NETWORK) clean
+	$(MAKE) -C $(GROW) clean
 
-.PHONY: all pkg_mgr pyapp uinit usysctl sys-fw-manager network test install clean
+.PHONY: all pkg_mgr pyapp uinit usysctl sys-fw-manager network grow-data test install clean
