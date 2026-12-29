@@ -14,6 +14,7 @@ $(BUILD)/pyappc: pyappc.c | $(BUILD)
 
 test: all
 	@$(BUILD)/pyappc 2>&1 | grep -q 'usage:'
+	@sh tests/test_native_build.sh
 	@echo 'pyappc usage test passed'
 
 clean:

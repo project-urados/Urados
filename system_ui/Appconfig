@@ -1,0 +1,5 @@
+# Package entry point; pyappc compiles py/*.py into this zipapp.
+SystemUI.pyz=py/*
+native-lib=liburados_compositor.so:src/ur_compositor.c
+native-cflags=-std=c11 -Wall -Wextra -Werror
+native-ldflags=-lm

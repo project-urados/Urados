@@ -96,17 +96,18 @@ The private key is never copied into the ZIP. `META-INF/MANIFEST.MF` hashes the 
 ## Build a PyApp
 
 `pyappc` is intended for build systems such as Debian or Ubuntu. The compiler
-is implemented in C; it invokes the target host's `python3` only during the
-build to compile Python code objects, and invokes `urdev pack` to perform the
-existing package signing operation. Private signing material is supplied by
-path and is never copied into the staged application.
+is implemented in C; it invokes Python 3 only during the build to assemble
+zipapps, and invokes `urdev pack` to perform the existing package signing
+operation. It can also invoke a C compiler to build native shared libraries
+declared in `Appconfig`. Private signing material is supplied by path and is
+never copied into the staged application.
 
 A PyApp source tree has this layout:
 
 ```text
 my-python-app/
 ├── py/                 # main.py and Python application modules
-├── lib/                # optional Python library modules
+├── lib/                # optional bundled libraries (Python modules and .so files)
 ├── resources/          # optional non-Python application data
 └── signing/            # optional build notes/configuration; never packaged
 ```
@@ -123,6 +124,26 @@ depend on the device Python's magic number or version. The source tree's `lib/` 
 archives in the package payload, and is made available to the archive at
 runtime. The first `.pyz` rule is the package entry, with a manifest entry such
 as `apps/TestFile.pyz`. No `start.sh` or Python source files are generated.
+
+Native libraries can be compiled directly by `pyappc`, without a Makefile.
+Declare one or more libraries in `Appconfig`; source and include paths are
+relative to the Appconfig file that contains the declaration:
+
+```text
+native-lib=libhelper.so:native/helper.c,native/other.c
+native-include=include
+native-cflags=-std=c11 -O2
+native-ldflags=-lm
+```
+
+`native-lib` compiles the listed C files as a position-independent shared
+object and writes it into the package's `lib/` directory, where the PyApp
+bootstrap makes it available to `ctypes`. The compiler defaults to `cc`; set
+`CC` to select another compiler. For cross-builds, use a compiler and flags
+that target the device CPU, libc, and ABI—the build host's default output may
+not run on the device. `native-cflags` and `native-ldflags` are shell-like
+argument lists parsed without a shell. `pyappc` does not bundle a C compiler or
+Python runtime into the package.
 
 ```sh
 make pyapp

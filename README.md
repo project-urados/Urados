@@ -7,7 +7,7 @@ The creators of Urados also offer selected parts of the operating system as open
 It provides system components and utilities, including the initial network stack:
 
 - `urdev` creates an app project, validates its manifest, generates signing material or a CSR, and builds a signed package.
-- `pyappc` is a C-only Python 3 application compiler: it packs `py/` modules into a `.pyz` zipapp of `.py` source files, bundles `lib/`, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
+- `pyappc` is a C-based Python 3 application compiler: it packs `py/` modules into a `.pyz` zipapp of `.py` source files, can build Appconfig-declared C shared libraries directly into `lib/` without a Makefile, and delegates signing to `urdev`. `urpkg` runs the `.pyz` entry with the device Python 3 (`/urados/bin/python3` by default, set with `--python`).
 - `urpkg` verifies, installs, starts, stops, updates and uninstalls signed packages on a device.
 - `uinit` is the native init system. It can run as PID 1 or validate and boot a staged root during development.
 - `uinit-netd` configures one link dual-stack (IPv4 via DHCP or static, IPv6 via SLAAC or static) and publishes its DNS servers. `uinit-resolved` is a loopback DNS forwarder for those servers. `uinit-wirelessd` embeds a hostap station engine for WPA/WPA2-Personal and open Wi-Fi networks; libnl and OpenSSL `libcrypto` remain dynamic dependencies, and no external `wpa_supplicant` executable is required. See [`docs/NETWORK.md`](docs/NETWORK.md) and [`docs/WIRELESS.md`](docs/WIRELESS.md).

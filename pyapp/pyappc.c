@@ -15,6 +15,10 @@
  *   include=config/common.appconfig
  *   TestFile.pyz=src/test/<files>
  *   Helpers.pyz=src/helpers/<files>
+ *   native-lib=libhelper.so:native/helper.c,native/other.c
+ *   native-include=include
+ *   native-cflags=-std=c11 -O2
+ *   native-ldflags=-lm
  *
  * A selected directory/glob must contain __main__.py or main.py.  The latter
  * is stored as __main__.py.  Other .py files retain their relative names.
@@ -158,9 +162,13 @@ static void write_manifest(const char *path, const char *name, const char *versi
 }
 
 static const char *builder_script =
-"import glob, os, sys, tempfile, zipfile\n"
+"import glob, os, re, shlex, subprocess, sys, tempfile, zipfile\n"
 "src, conf, outdir, runtime, entryfile = sys.argv[1:6]\n"
 "rules=[]\n"
+"native_rules=[]\n"
+"native_includes=[]\n"
+"native_cflags=[]\n"
+"native_ldflags=[]\n"
 "def load_config(path, stack=()):\n"
 "  path=os.path.realpath(path)\n"
 "  if path in stack: raise SystemExit('Appconfig include cycle: '+' -> '.join(stack+(path,)))\n"
@@ -176,6 +184,28 @@ static const char *builder_script =
 "        if not value: raise SystemExit(f'{path}:{lineno}: empty include path')\n"
 "        child=value if os.path.isabs(value) else os.path.join(os.path.dirname(path),value)\n"
 "        load_config(child, stack+(path,)); continue\n"
+"      if key == 'native-lib':\n"
+"        if ':' not in value: raise SystemExit(f'{path}:{lineno}: expected native-lib=libNAME.so:source.c[,source.c...]')\n"
+"        output, raw_sources=value.split(':',1)\n"
+"        if not re.fullmatch(r'[A-Za-z0-9_.+-]+\\.so', output) or output == '.so':\n"
+"          raise SystemExit(f'{path}:{lineno}: native library output must be a simple .so filename')\n"
+"        sources=[part.strip() for part in raw_sources.split(',') if part.strip()]\n"
+"        if not sources or any(not item.endswith('.c') for item in sources):\n"
+"          raise SystemExit(f'{path}:{lineno}: native-lib requires one or more .c source paths')\n"
+"        base=os.path.dirname(path)\n"
+"        source_paths=[os.path.realpath(os.path.join(base,item)) for item in sources]\n"
+"        missing=[item for item in source_paths if not os.path.isfile(item)]\n"
+"        if missing: raise SystemExit(f'{path}:{lineno}: native source not found: {missing[0]}')\n"
+"        native_rules.append((output,source_paths,base)); continue\n"
+"      if key == 'native-include':\n"
+"        if not value: raise SystemExit(f'{path}:{lineno}: empty native-include path')\n"
+"        include=value if os.path.isabs(value) else os.path.join(os.path.dirname(path),value)\n"
+"        if not os.path.isdir(include): raise SystemExit(f'{path}:{lineno}: native include directory not found: {include}')\n"
+"        native_includes.append(os.path.realpath(include)); continue\n"
+"      if key in ('native-cflags','native-ldflags'):\n"
+"        try: flags=shlex.split(value)\n"
+"        except ValueError as e: raise SystemExit(f'{path}:{lineno}: invalid native flags: {e}')\n"
+"        (native_cflags if key == 'native-cflags' else native_ldflags).extend(flags); continue\n"
 "      name, pattern=key, value\n"
 "      if not name.endswith('.pyz') or '/' in name or name in ('.pyz','..pyz'):\n"
 "        raise SystemExit(f'{path}:{lineno}: output must be a simple .pyz filename')\n"
@@ -183,6 +213,21 @@ static const char *builder_script =
 "      rules.append((name, pattern))\n"
 "load_config(conf)\n"
 "if not rules: raise SystemExit(f'{conf}: no .pyz rules')\n"
+"if native_rules:\n"
+"  compiler=shlex.split(os.environ.get('CC','cc'))\n"
+"  if not compiler: raise SystemExit('CC is empty; set CC to a C compiler')\n"
+"  libdir=os.path.join(outdir,'lib'); os.makedirs(libdir,exist_ok=True)\n"
+"  for output, sources, config_dir in native_rules:\n"
+"    target=os.path.join(libdir,output)\n"
+"    includes=[config_dir,os.path.join(config_dir,'include')]+native_includes\n"
+"    command=compiler+['-shared','-fPIC','-O2']\n"
+"    for directory in dict.fromkeys(includes):\n"
+"      if os.path.isdir(directory): command.extend(['-I',directory])\n"
+"    command+=native_cflags+sources+native_ldflags+['-o',target]\n"
+"    print('pyappc: compiling '+output,file=sys.stderr)\n"
+"    try: result=subprocess.run(command,check=False)\n"
+"    except OSError as e: raise SystemExit(f'cannot run C compiler {compiler[0]}: {e}')\n"
+"    if result.returncode: raise SystemExit(f'native library build failed for {output} ({result.returncode})')\n"
 "for name, pattern in rules:\n"
 "  full=os.path.join(src, pattern)\n"
 "  matches=sorted(glob.glob(full, recursive=True))\n"
