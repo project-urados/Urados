@@ -39,7 +39,8 @@ Growth used to live in `tools/` as a manual, interactive utility (dry-run
 by default, `--apply` as root, driven by `blkid`/`parted`/`partprobe`).
 That code has moved here and been reworked for unattended boot. The
 boot-time grower reuses its safety model — compiled-in data UUID,
-ext4-only, grow-only, fixed partition start, 16 MiB reserve — but replaces
+compiled-in GPT partition GUID, ext4-only, grow-only, fixed partition
+start, 16 MiB reserve — but replaces
 the external tools with direct GPT/MBR and ext4-superblock parsing, drops
 the dry-run/`--apply` split (a boot cannot review a prompt; use `--check`
 for a preview), and adds the every-boot guarantees: detect free space,

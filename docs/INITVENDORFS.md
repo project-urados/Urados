@@ -106,8 +106,14 @@ decision, not the resize:
 - **Is this the right partition?** The filesystem UUID must match the
   compiled-in data UUID (`7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9` for current
   images; `--uuid` overrides for images built with a different one), the
-  type must be ext4, and on GPT the PARTLABEL must be `data`. Any mismatch
-  is a refusal, not a guess.
+  type must be ext4, and on GPT the PARTLABEL must be `data` and the
+  partition-unique GUID (`PART_ENTRY_UUID`,
+  `35b244b6-7874-4b73-a7cc-8469b3bff2da` for current images; `--partuuid`
+  overrides). The two UUIDs are not interchangeable: the filesystem UUID
+  identifies the filesystem being resized (and addresses the resize, see
+  step 3 below), while the GPT GUID identifies the partition-table entry
+  being grown. `resize2fs` uses the former and knows nothing of the
+  latter. Any mismatch is a refusal, not a guess.
 - **Is it safe to touch?** The partition must not be mounted. Early boot
   guarantees this by ordering (grow before mount); the grower also checks
   `/proc/mounts` and refuses if something mounted it first.
@@ -121,10 +127,14 @@ on-disk write:
 2. Ask the kernel to reread the table (`BLKRRPART`, falling back to a
    `BLKPG` rescan of the partition) and verify via sysfs that the new size
    is visible.
-3. Run `resize2fs`, then **verify** by re-reading the superblock that the
-   filesystem now fills the partition. Exit status alone is not trusted:
-   `resize2fs` grows to the size the kernel reports, so a lagging reread
-   would otherwise look like success while doing nothing.
+3. Run `resize2fs`, addressing the filesystem by UUID via
+   `/dev/disk/by-uuid/<filesystem-uuid>` (falling back to the verified
+   device path when no by-uuid node exists yet; `resize2fs` itself takes
+   a device path and does not resolve a bare `UUID=...` argument), then
+   **verify** by re-reading the superblock that the filesystem now fills
+   the partition. Exit status alone is not trusted: `resize2fs` grows to
+   the size the kernel reports, so a lagging reread would otherwise look
+   like success while doing nothing.
 
 Power loss between steps leaves a consistent, resumable state: a grown
 table with a small filesystem is finished (filesystem step only) on the
@@ -157,7 +167,7 @@ covers using the same grower by hand with `--check` previews.
 | Grown successfully this boot | 0 | mounts `/data` at the new size |
 | Data device not found within timeout | 0 (logged) | continues; the `/data` mount then reports the missing device |
 | Another partition blocks growth | 1 | boot unit stops; `/data` is not mounted |
-| Wrong UUID / not ext4 / already mounted | 1 | boot unit stops; nothing was changed |
+| Wrong UUID or GPT partition GUID / not ext4 / already mounted | 1 | boot unit stops; nothing was changed |
 | Table grown, kernel reread failed | 1 | stops; next boot finishes the filesystem grow |
 | `resize2fs` failed or did not fill | 1 | stops; next boot retries (never format) |
 

@@ -30,10 +30,24 @@
  * partition whose filesystem may be smaller than its partition.
  *
  * Target identification keeps the manual tool's guards, because at boot
- * there is no human to review a dry run: the filesystem UUID must match the
- * compiled-in data UUID (override with --uuid when an image is built with a
- * different one), the filesystem type must be ext4, and the partition must be
- * the last partition on its disk with nothing but the reserve behind it.
+ * there is no human to review a dry run. There are two UUIDs in play and
+ * they are not interchangeable:
+ *
+ *   - the filesystem UUID (ext4 superblock, blkid UUID=), default
+ *     7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9. This is the identity guard for
+ *     the resize, and the resize itself is addressed to resize2fs via
+ *     /dev/disk/by-uuid/<filesystem-uuid> (see run_resize2fs), so the
+ *     filesystem is targeted by UUID rather than by a possibly-renumbered
+ *     device name. (resize2fs itself takes a device path; it does not
+ *     resolve a bare "UUID=..." argument.)
+ *   - the GPT partition-unique GUID (PART_ENTRY_UUID=), default
+ *     35b244b6-7874-4b73-a7cc-8469b3bff2da on GPT disks. resize2fs neither
+ *     knows nor cares about this value; it identifies the partition-table
+ *     entry. It is checked, when the table is GPT, as an additional guard
+ *     that the entry being grown is the intended data entry (--partuuid).
+ *
+ * The filesystem type must be ext4, and the partition must be the last
+ * partition on its disk with nothing but the reserve behind it.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -58,8 +72,15 @@
 #include <linux/blkpg.h>
 #include <linux/fs.h>
 
-/* The data filesystem built into Urados images (/dev/sda8, PARTLABEL data). */
+/*
+ * Identities of the data partition in Urados images (/dev/sda8, PARTLABEL
+ * data, GPT partition 8). DATA_UUID_DEFAULT is the ext4 filesystem UUID
+ * (blkid UUID=, from the superblock); DATA_PARTUUID_DEFAULT is the GPT
+ * partition-unique GUID (PART_ENTRY_UUID=). Both are defaults only:
+ * --uuid / --partuuid override them for images built with different IDs.
+ */
 #define DATA_UUID_DEFAULT "7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9"
+#define DATA_PARTUUID_DEFAULT "35b244b6-7874-4b73-a7cc-8469b3bff2da"
 #define DATA_PARTLABEL_DEFAULT "data"
 #define DEFAULT_RESERVE_MIB 16ULL
 #define DEFAULT_TIMEOUT_SEC 30
@@ -81,14 +102,20 @@
 static void usage(FILE *stream, const char *argv0)
 {
     fprintf(stream,
-            "Usage: %s [--device PATH] [--uuid UUID] [--partlabel NAME]\n"
-            "          [--reserve-mib N] [--timeout SEC] [--check]\n"
+            "Usage: %s [--device PATH] [--uuid FS-UUID] [--partuuid PART-UUID]\n"
+            "          [--partlabel NAME] [--reserve-mib N] [--timeout SEC] [--check]\n"
             "\n"
             "Grow the ext4 data partition toward the end of its disk, keeping\n"
             "N MiB (default 16) at the end, then grow the filesystem to fill\n"
             "it. Safe to run at every boot: when there is not enough space to\n"
             "grow, or the filesystem already fills the partition, it exits 0\n"
             "without changing anything. --check only reports the decision.\n"
+            "\n"
+            "Defaults: --uuid " DATA_UUID_DEFAULT " (ext4 filesystem UUID;\n"
+            "the resize is addressed to resize2fs via /dev/disk/by-uuid/<uuid>)\n"
+            "and, on GPT,\n"
+            "--partuuid " DATA_PARTUUID_DEFAULT " (GPT partition-unique GUID,\n"
+            "PART_ENTRY_UUID; identification only -- resize2fs does not use it).\n"
             "With no --device, the data partition is found by PARTLABEL, then\n"
             "by filesystem UUID, by scanning /sys/class/block.\n",
             argv0);
@@ -344,6 +371,7 @@ struct partition {
     uint64_t first_lba; /* in 512-byte sectors */
     uint64_t last_lba;  /* inclusive, in 512-byte sectors */
     char label[37];     /* GPT PARTLABEL, "" for MBR */
+    unsigned char unique_guid[16]; /* GPT PART_ENTRY_UUID, zero for MBR */
     uint64_t table_off; /* byte offset of this entry in its table array */
 };
 
@@ -469,6 +497,19 @@ static int parse_gpt(int disk_fd, uint64_t disk_sectors, struct part_table *tabl
         memset(part, 0, sizeof(*part));
         part->present = 1;
         part->number = (int)i + 1;
+        /* GPT GUIDs are stored mixed-endian: the first three fields
+         * (4, 2, 2 bytes) little-endian, the last 8 bytes as-is. Convert
+         * to the canonical byte order that parse_uuid()/format_uuid()
+         * use, so --partuuid (PART_ENTRY_UUID=) compares and prints
+         * correctly. A raw memcpy would never match a canonical GUID. */
+        {
+            const unsigned char *g = e + 16;
+            part->unique_guid[0] = g[3]; part->unique_guid[1] = g[2];
+            part->unique_guid[2] = g[1]; part->unique_guid[3] = g[0];
+            part->unique_guid[4] = g[5]; part->unique_guid[5] = g[4];
+            part->unique_guid[6] = g[7]; part->unique_guid[7] = g[6];
+            memcpy(part->unique_guid + 8, g + 8, 8);
+        }
         part->first_lba = rd64(e + 32);
         part->last_lba = rd64(e + 40);
         if (entry_size >= 56 + 72)
@@ -706,45 +747,77 @@ static int write_grown_partition(int disk_fd, const struct part_table *table,
  * Runs resize2fs by absolute path. The filesystem must be unmounted (the
  * caller guarantees this: growth runs before the data mount). Returns 0 on
  * success.
+ *
+ * resize2fs takes a device path -- it does NOT resolve a bare
+ * "UUID=..." argument (verified with e2fsprogs 1.47: it tries to open
+ * the literal string as a file). The filesystem is therefore addressed
+ * by UUID through the by-uuid symlink, /dev/disk/by-uuid/<filesystem-uuid>,
+ * which udev/blkid maintain; that is the filesystem UUID from the ext4
+ * superblock (blkid UUID=) -- not the GPT partition-unique GUID
+ * (PART_ENTRY_UUID=), which resize2fs does not use. If the by-uuid node
+ * is absent (minimal early-boot /dev, no udev yet), the already-verified
+ * device path is used instead; the caller re-reads the superblock
+ * afterwards either way and requires the filesystem to fill the
+ * partition, so a wrong-target resize cannot be mistaken for success.
  */
-static int run_resize2fs(const char *device)
+static int run_resize2fs(const char *device, const unsigned char fs_uuid[16])
 {
     const char *candidates[2] = { RESIZE2FS_PATH, RESIZE2FS_FALLBACK_PATH };
-    size_t i;
+    char by_uuid[PATH_MAX];
+    char fs_uuid_text[40];
+    const char *targets[2];
+    size_t i, t;
 
-    for (i = 0; i < 2; i++) {
-        pid_t pid = fork();
-        int status;
+    targets[0] = device;
+    targets[1] = device;
+    if (format_uuid(fs_uuid, fs_uuid_text, sizeof(fs_uuid_text)) == 0 &&
+        snprintf(by_uuid, sizeof(by_uuid), "/dev/disk/by-uuid/%s",
+                 fs_uuid_text) < (int)sizeof(by_uuid) &&
+        access(by_uuid, F_OK) == 0)
+        targets[0] = by_uuid;
 
-        if (pid < 0) {
-            fprintf(stderr, "grow-ext4-early: fork: %s\n", strerror(errno));
-            return -1;
-        }
-        if (pid == 0) {
-            char *const args[] = { (char *)candidates[i], (char *)device, NULL };
-            execv(candidates[i], args);
-            _exit(127);
-        }
-        while (waitpid(pid, &status, 0) < 0) {
-            if (errno != EINTR) {
-                fprintf(stderr, "grow-ext4-early: waitpid: %s\n", strerror(errno));
+    for (t = 0; t < 2; t++) {
+        for (i = 0; i < 2; i++) {
+            pid_t pid = fork();
+            int status;
+
+            if (pid < 0) {
+                fprintf(stderr, "grow-ext4-early: fork: %s\n", strerror(errno));
                 return -1;
             }
+            if (pid == 0) {
+                char *const args[] = { (char *)candidates[i],
+                                       (char *)targets[t], NULL };
+                execv(candidates[i], args);
+                _exit(127);
+            }
+            while (waitpid(pid, &status, 0) < 0) {
+                if (errno != EINTR) {
+                    fprintf(stderr, "grow-ext4-early: waitpid: %s\n",
+                            strerror(errno));
+                    return -1;
+                }
+            }
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+                return 0;
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 127 &&
+                access(candidates[i], X_OK) != 0)
+                continue; /* not at this path: try the fallback path */
+            fprintf(stderr, "grow-ext4-early: resize2fs %s failed",
+                    targets[t]);
+            if (WIFEXITED(status))
+                fprintf(stderr, " (exit status %d)", WEXITSTATUS(status));
+            else if (WIFSIGNALED(status))
+                fprintf(stderr, " (signal %d)", WTERMSIG(status));
+            fputc('\n', stderr);
+            if (t == 0 && targets[0] != device) {
+                fprintf(stderr,
+                        "grow-ext4-early: retrying resize2fs with device %s\n",
+                        device);
+                break;
+            }
+            return -1;
         }
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
-            return 0;
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
-            /* Not present at this path; try the fallback before giving up. */
-            if (access(candidates[i], X_OK) != 0)
-                continue;
-        }
-        fprintf(stderr, "grow-ext4-early: resize2fs failed");
-        if (WIFEXITED(status))
-            fprintf(stderr, " (exit status %d)", WEXITSTATUS(status));
-        else if (WIFSIGNALED(status))
-            fprintf(stderr, " (signal %d)", WTERMSIG(status));
-        fputc('\n', stderr);
-        return -1;
     }
     fprintf(stderr,
             "grow-ext4-early: resize2fs not found at %s or %s; "
@@ -1024,6 +1097,7 @@ int main(int argc, char **argv)
 {
     const char *device_arg = NULL;
     const char *uuid_arg = DATA_UUID_DEFAULT;
+    const char *partuuid_arg = DATA_PARTUUID_DEFAULT;
     const char *label_arg = DATA_PARTLABEL_DEFAULT;
     uint64_t reserve_mib = DEFAULT_RESERVE_MIB;
     unsigned int timeout_sec = DEFAULT_TIMEOUT_SEC;
@@ -1031,6 +1105,7 @@ int main(int argc, char **argv)
     int i;
 
     unsigned char want_uuid[16];
+    unsigned char want_partuuid[16];
     struct candidate cand;
     struct stat st;
     int part_fd = -1, disk_fd = -1;
@@ -1054,6 +1129,8 @@ int main(int argc, char **argv)
             device_arg = argv[++i];
         } else if (strcmp(argv[i], "--uuid") == 0 && i + 1 < argc) {
             uuid_arg = argv[++i];
+        } else if (strcmp(argv[i], "--partuuid") == 0 && i + 1 < argc) {
+            partuuid_arg = argv[++i];
         } else if (strcmp(argv[i], "--partlabel") == 0 && i + 1 < argc) {
             label_arg = argv[++i];
         } else if (strcmp(argv[i], "--reserve-mib") == 0 && i + 1 < argc) {
@@ -1076,6 +1153,10 @@ int main(int argc, char **argv)
     }
     if (parse_uuid(uuid_arg, want_uuid) < 0) {
         fprintf(stderr, "grow-ext4-early: invalid --uuid: %s\n", uuid_arg);
+        return 2;
+    }
+    if (parse_uuid(partuuid_arg, want_partuuid) < 0) {
+        fprintf(stderr, "grow-ext4-early: invalid --partuuid: %s\n", partuuid_arg);
         return 2;
     }
 
@@ -1113,9 +1194,18 @@ int main(int argc, char **argv)
             return 1;
     }
 
-    if (check_only)
+    if (check_only) {
+        char fs_uuid_text[40];
+        const char *fs_shown = "(unknown)";
+        if (format_uuid(want_uuid, fs_uuid_text, sizeof(fs_uuid_text)) == 0)
+            fs_shown = fs_uuid_text;
         printf("grow-ext4-early: data partition: %s (partition %" PRIu64 " of %s)\n",
                cand.path, cand.partno, cand.disk_name);
+        printf("grow-ext4-early: filesystem UUID (resize target "
+               "/dev/disk/by-uuid/%s): %s\n", fs_shown, fs_shown);
+        printf("grow-ext4-early: GPT partition GUID guard (--partuuid): %s\n",
+               partuuid_arg);
+    }
 
     /* Refuse to resize a mounted filesystem. Early boot grows before mount;
      * if something already mounted it, growing underneath it would corrupt
@@ -1229,6 +1319,21 @@ int main(int argc, char **argv)
                 target->label, label_arg);
         goto fail;
     }
+    /* GPT partition-unique GUID guard (PART_ENTRY_UUID). The filesystem
+     * UUID above identifies the filesystem being resized; this identifies
+     * the partition-table entry being grown. Enforced on GPT only: MBR has
+     * no such GUID, so the filesystem UUID + label checks carry it there. */
+    if (table.is_gpt && memcmp(target->unique_guid, want_partuuid, 16) != 0) {
+        char have_partuuid[40];
+        if (format_uuid(target->unique_guid, have_partuuid,
+                        sizeof(have_partuuid)) < 0)
+            snprintf(have_partuuid, sizeof(have_partuuid), "(none)");
+        fprintf(stderr,
+                "grow-ext4-early: refusing: GPT partition GUID is %s, expected %s "
+                "(--partuuid; the filesystem UUID guard is --uuid)\n",
+                have_partuuid, partuuid_arg);
+        goto fail;
+    }
 
     /* Enough space? The target end leaves the reserve at the disk end. */
     target_last = disk_sectors - reserve_sectors - 1;
@@ -1316,7 +1421,7 @@ int main(int argc, char **argv)
             part_fd = -1;
         }
         printf("grow-ext4-early: growing ext4 filesystem on %s\n", cand.path);
-        if (run_resize2fs(cand.path) < 0) {
+        if (run_resize2fs(cand.path, info.uuid) < 0) {
             fprintf(stderr,
                     "grow-ext4-early: filesystem grow did not complete; the partition "
                     "is intact and the next boot will retry (do not format)\n");

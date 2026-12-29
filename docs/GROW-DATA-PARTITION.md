@@ -8,13 +8,18 @@ interruption. This page covers using the same grower by hand on a running
 system, where an operator wants a preview first.
 
 `grow-ext4-early` expands the existing ext4 partition whose filesystem UUID
-is `7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9` (PARTLABEL `data`). The UUID is
-compiled in as a guard (override with `--uuid` for images built with a
-different one): the grower refuses a device with any other filesystem UUID
-or a non-ext4 filesystem. `--device` lets you provide the current device
-node if Linux assigned it a different name; it does not relax the UUID
-check. With no `--device`, the grower finds the data partition by PARTLABEL,
-then by UUID.
+is `7acb4f71-ff2c-4f5f-9a81-71e4ec4a37c9` (PARTLABEL `data`, GPT
+partition-unique GUID `35b244b6-7874-4b73-a7cc-8469b3bff2da`). Both UUIDs
+are compiled in as guards (override with `--uuid` / `--partuuid` for
+images built with different ones): the grower refuses a device with any
+other filesystem UUID, any other GPT partition GUID, or a non-ext4
+filesystem. The two are not interchangeable — the filesystem UUID is the
+one `resize2fs` ends up targeting (addressed via
+`/dev/disk/by-uuid/<uuid>`, with the device path as fallback), while the
+GPT GUID (`PART_ENTRY_UUID`) only identifies the partition-table entry.
+`--device` lets you provide the current device node if Linux assigned it
+a different name; it does not relax the UUID checks. With no `--device`,
+the grower finds the data partition by PARTLABEL, then by UUID.
 
 The grower never formats, shrinks, moves, or changes the partition's
 starting sector, and it refuses to grow a mounted filesystem. It changes
