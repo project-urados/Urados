@@ -20,7 +20,7 @@ ROOT="$T/root"
 URPKG="$B/urpkg"
 URDEV="$B/urdev"
 PYAPPC="$REPO/pyapp/build/pyappc"
-EXAMPLE="$REPO/pyapp/examples/sqlite-ctypes"
+EXAMPLE="$REPO/apps/sqlite-ctypes"
 PASS=0
 FAIL=0
 

@@ -173,8 +173,8 @@ data and is never used to pick an interpreter. `urdev check` and `urdev pack`
 reject a `.pyz` entry that is not a Python zipapp with a `__main__.py` (or
 legacy `__main__.pyc`) entry point. The `--runtime-python` option of `pyappc` only writes
 a `#!` line into the `.pyz`, which `urpkg` ignores. Use `urpkg --python` to select
-the interpreter. The complete SQLite3/ctypes example is in
-`pyapp/examples/sqlite-ctypes/`.
+the interpreter. The complete SQLite3/ctypes PyApp source project is in
+`apps/sqlite-ctypes/`.
 
 ## Configure device trust
 

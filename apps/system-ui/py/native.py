@@ -72,13 +72,13 @@ def _load_library():
     candidates = []
     # The PyApp bootstrap prepends <runtime-payload>/lib to sys.path.
     candidates.extend(Path(entry) / _LIBRARY_NAME for entry in sys.path if entry)
-    # Source-tree development and tests use system_ui/lib directly.
+    # Source-tree development and tests use apps/system-ui/lib directly.
     candidates.append(Path(__file__).resolve().parents[1] / "lib" / _LIBRARY_NAME)
     for candidate in candidates:
         if candidate.is_file():
             return ctypes.CDLL(str(candidate), use_errno=True)
     raise RuntimeError(
-        "{} not found; run `make -C system_ui` before building the PyApp".format(
+        "{} not found; run `make -C apps/system-ui` before building the PyApp".format(
             _LIBRARY_NAME
         )
     )

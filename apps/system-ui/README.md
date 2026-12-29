@@ -9,16 +9,16 @@ The current buffer handle is an opaque integer, not a mapped pixel buffer or DMA
 Compile the native library and run the Python wrapper tests:
 
 ```sh
-make -C system_ui
-make -C system_ui test
-python3 system_ui/py/main.py
+make -C apps/system-ui
+make -C apps/system-ui test
+python3 apps/system-ui/py/main.py
 ```
 
-For local development, the Makefile can build the shared library for tests. For packaging, `system_ui/Appconfig` tells `pyappc` to compile the C source directly into the staged `lib/` directory; no System UI Makefile invocation is needed.
+For local development, the Makefile can build the shared library for tests. For packaging, `apps/system-ui/Appconfig` tells `pyappc` to compile the C source directly into the staged `lib/` directory; no System UI Makefile invocation is needed.
 
 ```sh
 make pkg_mgr pyapp
-pyapp/build/pyappc build system_ui system-ui-0.1.0.zip \
+pyapp/build/pyappc build apps/system-ui system-ui-0.1.0.zip \
   --name system-ui --version 0.1.0 \
   --key publisher-private.pem --cert publisher-chain.pem \
   --urdev pkg_mgr/build/urdev --system

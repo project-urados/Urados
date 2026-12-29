@@ -11,7 +11,7 @@ sys-fw-manager/build/
 network/build/
 tools/build/
 initvendorfs/build/
-system_ui/lib/*.so
+apps/system-ui/lib/*.so
 
 # SELinux policy build output
 selinux/build/

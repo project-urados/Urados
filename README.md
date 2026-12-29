@@ -56,7 +56,8 @@ A failed verification or extraction does not replace the previous complete runti
 | `pkg_mgr/src/` | C implementation of `urpkg`, `urdev`, packaging, verification, extraction, and app launch. |
 | `pkg_mgr/include/` | Shared package-manager definitions and public internal interfaces. |
 | `pkg_mgr/tests/` | Certificate, extraction-limit, and staged end-to-end tests. |
-| `pyapp/` | C-only PyApp compiler, build rules, and the SQLite3/ctypes example. |
+| `apps/` | PyApp source projects, including the System UI compositor and SQLite3/ctypes example. |
+| `pyapp/` | C PyApp compiler, build rules, and compiler tests. |
 | `init/src/` | Uinit boot, unit parsing, mounts, process execution, and supervision. |
 | `init/include/` | Uinit public internal definitions and paths. |
 | `init/tests/` | Uinit parser, staged boot, identity, mount, and PID 1 tests. |
