@@ -136,9 +136,48 @@ renderer (`--renderer none`), texture operations return `renderer_unavailable`.
 
 The renderer needs EGL, GLES2, GBM and libdrm at build time and runtime
 (Mesa). KMS needs read/write access to `/dev/dri/cardN`, and no other process
-may hold DRM master: stop any other display server first. The offscreen
-backend uses Mesa's surfaceless EGL platform and needs no display, so it runs
-in headless CI.
+may hold DRM master: stop any other display server first. The offscreen backend
+uses Mesa's surfaceless EGL platform and needs no display, so it runs in
+headless CI.
+
+### Vulkan AMD/Intel bridge for Python
+
+`liburados_vulkan.so` is a separate, small C shared library intended for
+Python 3.15 `ctypes` (or any C-compatible FFI). It does not include Vulkan or
+Mesa headers, link against `libvulkan.so`, or depend on Mesa libraries at
+build time. Instead, it reads Vulkan ICD JSON files, loads the selected ICD
+with `dlopen`, and resolves the ICD entry point `vk_icdGetInstanceProcAddr`.
+It then creates an instance for discovery and reports AMD (`0x1002`) and Intel
+(`0x8086`) physical devices through `py/vulkan.py`. It does not use RADV or
+ANV private implementation symbols and does not create a `VkDevice`, queue,
+command buffer, or memory allocation.
+
+Build the bridge with:
+
+```sh
+make -C apps/system-ui lib/liburados_vulkan.so
+```
+
+The bridge links only to `libdl`. By default it searches `/etc/vulkan/icd.d`,
+`/usr/local/share/vulkan/icd.d`, and `/usr/share/vulkan/icd.d`. For a fixed ICD
+path, set `URV_ICD_PATH` to the ICD `.so` before starting Python. The target OS
+must provide the matching RADV (AMD) or ANV (Intel) ICD, kernel DRM driver,
+and required firmware. The Vulkan loader is not required by this bridge. On
+Debian, install the appropriate architecture-specific ICD package rather than
+copying Mesa headers or rebuilding Mesa.
+
+```python
+from vulkan import enumerate_devices
+
+for device in enumerate_devices(("amd", "intel")):
+    print(device.vendor, device.device_name, hex(device.device_id))
+```
+
+`apps/system-ui/Appconfig` packages this bridge beside the existing native
+libraries. The bridge itself is covered by Urados's Apache-2.0 license. If
+Mesa or the Vulkan loader are redistributed instead of provided by Debian,
+retain their upstream notices and review the exact source-file licenses; Mesa
+is predominantly MIT but is not uniformly single-license.
 
 ### App-local Mesa runtime and diagnostics
 

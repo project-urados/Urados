@@ -15,8 +15,9 @@ MESA_NOTICES ?=
 MESA_DRIVERS ?= iris
 LIB = lib/liburados_compositor.so
 RENDER_LIB = lib/liburados_render.so
+VULKAN_LIB = lib/liburados_vulkan.so
 
-all: $(LIB) $(RENDER_LIB)
+all: $(LIB) $(RENDER_LIB) $(VULKAN_LIB)
 
 $(LIB): src/ur_compositor.c include/ur_compositor.h | lib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -shared -o $@ src/ur_compositor.c $(LDFLAGS) -lm
@@ -24,6 +25,9 @@ $(LIB): src/ur_compositor.c include/ur_compositor.h | lib
 $(RENDER_LIB): src/ur_render.c include/ur_render.h | lib
 	$(CC) $(CPPFLAGS) $(RENDER_CFLAGS) $(CFLAGS) -shared -o $@ src/ur_render.c \
 		$(LDFLAGS) -Wl,--as-needed $(RENDER_LIBS) -lm $(MESA_RUNPATH)
+
+$(VULKAN_LIB): src/ur_vulkan.c include/ur_vulkan.h | lib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -shared -o $@ src/ur_vulkan.c $(LDFLAGS) -ldl
 
 lib:
 	mkdir -p $@
@@ -42,6 +46,6 @@ stage-mesa-runtime:
 		--drivers "$(MESA_DRIVERS)"
 
 clean:
-	rm -f $(LIB) $(RENDER_LIB)
+	rm -f $(LIB) $(RENDER_LIB) $(VULKAN_LIB)
 
 .PHONY: all test clean stage-mesa-runtime
