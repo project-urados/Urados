@@ -1,10 +1,13 @@
 """Small JSON-lines control API for the Urados System UI compositor.
 
 Each connection sends one newline-terminated JSON object and receives one
-newline-terminated JSON response. This is a prototype control plane, not a
-pixel-buffer transport or a secure remote administration protocol.
+newline-terminated JSON response. Surface operations manage compositor
+metadata. When a GPU renderer is attached, texture_upload and present draw
+client pixels on screen (or into the offscreen target). This is not a secure
+remote administration protocol.
 """
 
+import base64
 import json
 import os
 import socket
@@ -12,10 +15,21 @@ import socketserver
 import threading
 
 from compositor import Surface, Transform
+from render import RenderError, URR_MAX_DIMENSION
 
 
 API_VERSION = 1
-MAX_REQUEST_BYTES = 64 * 1024
+# Largest accepted request, sized for one base64 texture_upload.
+MAX_REQUEST_BYTES = 32 * 1024 * 1024
+# Every other operation is a small control message.
+MAX_CONTROL_REQUEST_BYTES = 64 * 1024
+
+_UINT64_MAX = (2 ** 64) - 1
+_INT32_MAX = (2 ** 31) - 1
+
+
+class RendererUnavailable(RuntimeError):
+    """This System UI instance was started without a GPU renderer."""
 
 
 class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -50,7 +64,7 @@ class _RequestHandler(socketserver.BaseRequestHandler):
             return
         if len(raw) > MAX_REQUEST_BYTES:
             self._send({"ok": False, "error": "request_too_large",
-                        "message": "request exceeds 65536 bytes"})
+                        "message": "request exceeds {} bytes".format(MAX_REQUEST_BYTES)})
             return
         if not raw.endswith(b"\n"):
             self._send({"ok": False, "error": "invalid_request",
@@ -60,6 +74,10 @@ class _RequestHandler(socketserver.BaseRequestHandler):
             request = json.loads(raw.decode("utf-8"))
             if not isinstance(request, dict):
                 raise ValueError("request must be a JSON object")
+            if len(raw) > MAX_CONTROL_REQUEST_BYTES and request.get("op") != "texture_upload":
+                self._send({"ok": False, "error": "request_too_large",
+                            "message": "this operation accepts at most 65536 bytes"})
+                return
             result = self.server.dispatch(request)
             response = {"ok": True, "result": result}
         except json.JSONDecodeError as exc:
@@ -73,6 +91,10 @@ class _RequestHandler(socketserver.BaseRequestHandler):
                         "message": "missing required field: {}".format(exc.args[0])}
         except LookupError as exc:
             response = {"ok": False, "error": "not_found", "message": str(exc)}
+        except RendererUnavailable as exc:
+            response = {"ok": False, "error": "renderer_unavailable", "message": str(exc)}
+        except RenderError as exc:
+            response = {"ok": False, "error": "render_failed", "message": str(exc)}
         except Exception:
             # Keep implementation details and tracebacks off the control socket.
             response = {"ok": False, "error": "internal_error",
@@ -87,22 +109,40 @@ class _RequestHandler(socketserver.BaseRequestHandler):
             pass
 
 
+def _require_display(display):
+    if display is None:
+        raise RendererUnavailable(
+            "no GPU renderer is attached; start System UI with --renderer")
+    return display
+
+
+def _int_field(request, name, minimum, maximum):
+    value = request[name]
+    if isinstance(value, bool) or not isinstance(value, int) or \
+            not minimum <= value <= maximum:
+        raise ValueError("{} must be an integer between {} and {}".format(
+            name, minimum, maximum))
+    return value
+
+
 class _IPCServerMixin:
     def dispatch(self, request):
         operation = request.get("op")
         if not isinstance(operation, str):
             raise ValueError("op must be a string")
         compositor = self.compositor
+        display = self.display
 
         if operation == "ping":
             return {"api_version": API_VERSION, "service": "urados-system-ui"}
         if operation == "status":
-            display = compositor.display
+            status_display = compositor.display
             return {
                 "api_version": API_VERSION,
                 "surface_count": compositor.surface_count,
-                "gpu_available": display.gpu_available,
-                "hardware_planes": [plane.plane_id for plane in display.overlay_planes],
+                "gpu_available": status_display.gpu_available,
+                "hardware_planes": [plane.plane_id for plane in status_display.overlay_planes],
+                "renderer": display.backend if display is not None else None,
             }
         if operation == "submit":
             surface = _surface_from_json(request.get("surface"))
@@ -122,6 +162,37 @@ class _IPCServerMixin:
                     "gpu_surface_ids": [s.surface_id for s in frame.gpu_layers],
                     "unavailable_surface_ids": [s.surface_id
                                                   for s in frame.unavailable_layers]}
+        if operation == "display":
+            return _require_display(display).info()
+        if operation == "texture_upload":
+            display = _require_display(display)
+            buffer_handle = _int_field(request, "buffer_handle", 0, _UINT64_MAX)
+            width = _int_field(request, "width", 1, URR_MAX_DIMENSION)
+            height = _int_field(request, "height", 1, URR_MAX_DIMENSION)
+            pixel_format = request["pixel_format"]
+            if not isinstance(pixel_format, str):
+                raise ValueError("pixel_format must be a string")
+            if "stride" in request:
+                stride = _int_field(request, "stride", width * 4, _INT32_MAX)
+            else:
+                stride = width * 4
+            encoded = request["data_base64"]
+            if not isinstance(encoded, str):
+                raise ValueError("data_base64 must be a base64 string")
+            data = base64.b64decode(encoded, validate=True)
+            display.upload_texture(buffer_handle, width, height, pixel_format, stride, data)
+            return {"buffer_handle": buffer_handle, "bytes": len(data)}
+        if operation == "texture_remove":
+            display = _require_display(display)
+            buffer_handle = _int_field(request, "buffer_handle", 0, _UINT64_MAX)
+            return {"buffer_handle": buffer_handle,
+                    "removed": display.remove_texture(buffer_handle)}
+        if operation == "present":
+            return _require_display(display).present()
+        if operation == "screenshot":
+            width, height, png_data = _require_display(display).screenshot()
+            return {"width": width, "height": height, "format": "image/png",
+                    "data_base64": base64.b64encode(png_data).decode("ascii")}
         raise ValueError("unsupported op: {}".format(operation))
 
 
@@ -169,18 +240,21 @@ def _layer_to_json(layer):
 class IPCServer:
     """Serve the compositor over optional TCP and/or Unix stream sockets.
 
-    The TCP default is 127.0.0.1:3264. Passing host="0.0.0.0" exposes this
-    unauthenticated prototype API on every IPv4 interface; use only on a
+    The default TCP bind is 127.0.0.1:3264. Passing host="0.0.0.0" exposes this
+    unauthenticated control API on every IPv4 interface; use only on a
     trusted, isolated network. Unix socket permissions default to 0660.
+    display is an optional py.display.Display; without it, texture and
+    present operations return renderer_unavailable.
     """
 
     def __init__(self, compositor, host="127.0.0.1", port=3264,
-                 unix_socket=None):
+                 unix_socket=None, display=None):
         if host is None and unix_socket is None:
             raise ValueError("at least one IPC endpoint must be configured")
         if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("port must be an integer between 0 and 65535")
         self.compositor = compositor
+        self.display = display
         self._servers = []
         self._threads = []
         self._unix_path = None
@@ -188,8 +262,7 @@ class IPCServer:
         try:
             if host is not None:
                 server = _ThreadingTCPServer((host, port), _RequestHandler)
-                server.compositor = compositor
-                server.dispatch = _IPCServerMixin.dispatch.__get__(server)
+                self._attach(server)
                 self._servers.append(server)
                 self.tcp_address = server.server_address
             else:
@@ -201,14 +274,18 @@ class IPCServer:
                 parent = os.path.dirname(os.path.abspath(path))
                 os.makedirs(parent, exist_ok=True)
                 server = _ThreadingUnixServer(path, _RequestHandler)
-                server.compositor = compositor
-                server.dispatch = _IPCServerMixin.dispatch.__get__(server)
+                self._attach(server)
                 self._unix_path = path
                 os.chmod(path, 0o660)
                 self._servers.append(server)
         except Exception:
             self._close_sockets()
             raise
+
+    def _attach(self, server):
+        server.compositor = self.compositor
+        server.display = self.display
+        server.dispatch = _IPCServerMixin.dispatch.__get__(server)
 
     def start(self):
         if self._started:

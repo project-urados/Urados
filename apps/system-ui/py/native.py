@@ -68,20 +68,27 @@ def fourcc_code(value):
     return sum(ord(char) << (8 * index) for index, char in enumerate(value))
 
 
-def _load_library():
+def find_library(name):
+    """Return the path of a native library shipped beside the PyApp."""
     candidates = []
     # The PyApp bootstrap prepends <runtime-payload>/lib to sys.path.
-    candidates.extend(Path(entry) / _LIBRARY_NAME for entry in sys.path if entry)
+    candidates.extend(Path(entry) / name for entry in sys.path if entry)
     # Source-tree development and tests use apps/system-ui/lib directly.
-    candidates.append(Path(__file__).resolve().parents[1] / "lib" / _LIBRARY_NAME)
+    candidates.append(Path(__file__).resolve().parents[1] / "lib" / name)
     for candidate in candidates:
         if candidate.is_file():
-            return ctypes.CDLL(str(candidate), use_errno=True)
-    raise RuntimeError(
-        "{} not found; run `make -C apps/system-ui` before building the PyApp".format(
-            _LIBRARY_NAME
-        )
+            return candidate
+    raise OSError(
+        "{} not found; run `make -C apps/system-ui` before building the PyApp".format(name)
     )
+
+
+def _load_library():
+    try:
+        path = find_library(_LIBRARY_NAME)
+    except OSError as exc:
+        raise RuntimeError(str(exc)) from None
+    return ctypes.CDLL(str(path), use_errno=True)
 
 
 _lib = _load_library()

@@ -1,7 +1,8 @@
-"""PyApp entry point for the native System UI compositor control service."""
+"""PyApp entry point for the Urados System UI compositor service."""
 
 import argparse
 import signal
+import sys
 import threading
 
 from compositor import Compositor, DisplayCapabilities
@@ -18,37 +19,93 @@ def _arguments(argv=None):
                         help="also listen on this Unix-domain stream socket")
     parser.add_argument("--no-tcp", action="store_true",
                         help="disable TCP and use only --unix-socket")
+    parser.add_argument("--renderer", choices=("auto", "kms", "offscreen", "none"),
+                        default="auto",
+                        help="GPU backend: kms scans out via DRM/KMS, offscreen renders "
+                             "into memory (screenshots only), none disables drawing, "
+                             "auto tries kms then offscreen (default: auto)")
+    parser.add_argument("--drm-device", metavar="PATH",
+                        help="DRM card for --renderer kms (default: first connected card)")
+    parser.add_argument("--size", metavar="WxH", default="1280x720",
+                        help="offscreen render size (default: 1280x720); ignored for kms")
     args = parser.parse_args(argv)
     if args.no_tcp and not args.unix_socket:
         parser.error("--no-tcp requires --unix-socket")
+    try:
+        width, height = (int(v) for v in args.size.lower().split("x", 1))
+    except ValueError:
+        parser.error("--size must look like WIDTHxHEIGHT")
+    args.width, args.height = width, height
     return args
+
+
+def _open_renderer(args):
+    """Return (renderer, None) or (None, reason). Never raises for missing GPU."""
+    from render import Renderer, RenderError
+
+    if args.renderer == "none":
+        return None, "disabled by --renderer none"
+    errors = []
+    if args.renderer in ("auto", "kms"):
+        try:
+            return Renderer.kms(args.drm_device), None
+        except RenderError as exc:
+            errors.append(str(exc))
+            if args.renderer == "kms":
+                return None, errors[-1]
+    if args.renderer in ("auto", "offscreen"):
+        try:
+            return Renderer.offscreen(args.width, args.height), None
+        except (RenderError, ValueError) as exc:
+            errors.append(str(exc))
+    return None, "; ".join(errors)
 
 
 def main(argv=None):
     args = _arguments(argv)
     host = None if args.no_tcp else args.host
-    with Compositor(DisplayCapabilities(gpu_available=True)) as compositor:
-        with IPCServer(compositor, host=host, port=args.port,
-                       unix_socket=args.unix_socket) as server:
-            if server.tcp_address:
-                print("System UI IPC listening on {}:{}".format(*server.tcp_address),
-                      flush=True)
-            if args.unix_socket:
-                print("System UI IPC listening on Unix socket {}".format(
-                    args.unix_socket), flush=True)
-            if host == "0.0.0.0":
-                print("WARNING: TCP control API is unauthenticated and exposed on all IPv4 interfaces.",
-                      flush=True)
-            stop_event = threading.Event()
-            previous_sigterm = signal.signal(
-                signal.SIGTERM, lambda _signum, _frame: stop_event.set()
-            )
+
+    renderer, reason = _open_renderer(args)
+    if renderer is None:
+        print("System UI renderer unavailable: {}".format(reason), file=sys.stderr, flush=True)
+    else:
+        print("System UI renderer: {} ({}x{})".format(
+            renderer.backend, renderer.width, renderer.height), flush=True)
+
+    display = None
+    try:
+        with Compositor(DisplayCapabilities(gpu_available=True)) as compositor:
+            if renderer is not None:
+                from display import Display
+                display = Display(compositor, renderer)
             try:
-                stop_event.wait()
-            except KeyboardInterrupt:
-                pass
+                with IPCServer(compositor, host=host, port=args.port,
+                               unix_socket=args.unix_socket, display=display) as server:
+                    if server.tcp_address:
+                        print("System UI IPC listening on {}:{}".format(*server.tcp_address),
+                              flush=True)
+                    if args.unix_socket:
+                        print("System UI IPC listening on Unix socket {}".format(
+                            args.unix_socket), flush=True)
+                    if host == "0.0.0.0":
+                        print("WARNING: TCP control API is unauthenticated and exposed on all IPv4 interfaces.",
+                              flush=True)
+                    stop_event = threading.Event()
+                    previous_sigterm = signal.signal(
+                        signal.SIGTERM, lambda _signum, _frame: stop_event.set()
+                    )
+                    try:
+                        stop_event.wait()
+                    except KeyboardInterrupt:
+                        pass
+                    finally:
+                        signal.signal(signal.SIGTERM, previous_sigterm)
             finally:
-                signal.signal(signal.SIGTERM, previous_sigterm)
+                if display is not None:
+                    display.close()
+    finally:
+        if renderer is not None and display is None:
+            renderer.close()
 
 
 if __name__ == "__main__":
