@@ -150,6 +150,12 @@ class Compositor:
             self._surfaces.pop(surface_id, None)
             return removed
 
+    @property
+    def surface_count(self) -> int:
+        """Return the number of currently submitted surfaces."""
+        with self._lock:
+            return len(self._surfaces)
+
     def collect(self) -> Tuple[Surface, ...]:
         """Snapshot surfaces in native-computed bottom-to-top z-order."""
         return tuple(layer.surface for layer in self.build_frame().layers)

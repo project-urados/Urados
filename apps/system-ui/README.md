@@ -2,7 +2,7 @@
 
 The frame-planning core is C (`liburados_compositor.so`); Python 3.15 is the small PyApp entry point and `ctypes` API layer. The C library owns submitted surface metadata, stable z-ordering, transformed bounds, and per-frame assignment to a compatible hardware plane, GPU fallback, or unavailable path. The Python wrapper keeps the surface API convenient and serializes calls to the native instance.
 
-The current buffer handle is an opaque integer, not a mapped pixel buffer or DMA-BUF implementation. There is no DRM/KMS device discovery, GPU rendering, presentation loop, or app-to-System-UI IPC yet. The shared library is intended to run inside the System UI process; client apps should submit buffers through a future constrained IPC/client API rather than receive unrestricted direct access to display hardware. A backend will provide discovered `DisplayCapabilities`, validate/commit the resulting frame plan, and handle failed commits.
+The current buffer handle is an opaque integer, not a mapped pixel buffer or DMA-BUF implementation. There is no DRM/KMS device discovery, GPU rendering, or presentation loop. The prototype control API below runs inside the System UI process and manipulates compositor metadata only; a display backend must provide discovered `DisplayCapabilities`, validate/commit each frame plan, and handle failed commits.
 
 ## Build and test
 
@@ -32,6 +32,43 @@ Install using the administrator-approved system-app flow in `docs/PACKAGE-MANAGE
 sudo urpkg install --system system-ui-0.1.0.zip
 sudo urpkg start system-ui
 ```
+
+## Prototype IPC API
+
+The entry point runs a newline-delimited JSON control service. By default it
+listens on `127.0.0.1:3264`; you can also enable a Unix-domain socket or use it
+instead of TCP:
+
+```sh
+# TCP on every IPv4 interface (unauthenticated; only use on a trusted network)
+python3 apps/system-ui/py/main.py --host 0.0.0.0 --port 3264
+
+# Unix socket only; parent directories are created and the socket is chmod 0660
+python3 apps/system-ui/py/main.py --no-tcp --unix-socket /run/urados/system-ui.sock
+
+# Listen on both transports
+python3 apps/system-ui/py/main.py --unix-socket /run/urados/system-ui.sock
+```
+
+Each client sends one JSON object followed by `\n`, receives one JSON object
+followed by `\n`, and then disconnects. Requests are limited to 64 KiB. Every
+response includes `ok`; successful responses contain `result`, while errors
+contain stable `error` and `message` fields.
+
+Supported operations are `ping`, `status`, `submit`, `remove`, `list`, and
+`plan`. For example:
+
+```json
+{"op":"submit","surface":{"surface_id":1,"buffer_handle":1001,"width":800,"height":600,"pixel_format":"XR24","z":0,"transform":{"x":0,"y":0,"scale_x":1,"scale_y":1,"rotation":0}}}
+```
+
+`list` returns submitted surface metadata in bottom-to-top order; `plan` also
+includes the selected hardware/GPU/unavailable path and output bounds. The
+Unix socket is local IPC with mode `0660`. The TCP protocol has no
+authentication or encryption, so keep it bound to loopback unless a trusted
+network boundary protects it. This is an early control API: buffer handles are
+not imported, validated, or rendered, and there is no pixel-buffer transport
+or DRM/KMS commit path yet.
 
 ## Surface API
 
