@@ -16,6 +16,7 @@ import threading
 
 from compositor import Surface, Transform
 from render import RenderError, URR_MAX_DIMENSION
+from mesa_runtime import diagnostics as mesa_diagnostics
 
 
 API_VERSION = 1
@@ -144,6 +145,13 @@ class _IPCServerMixin:
                 "hardware_planes": [plane.plane_id for plane in status_display.overlay_planes],
                 "renderer": display.backend if display is not None else None,
             }
+        if operation == "diagnostics":
+            return {
+                "api_version": API_VERSION,
+                "startup": getattr(self, "startup_info", None),
+                "renderer": display.diagnostics() if display is not None else None,
+                "mesa": mesa_diagnostics(),
+            }
         if operation == "submit":
             surface = _surface_from_json(request.get("surface"))
             compositor.submit(surface)
@@ -248,13 +256,14 @@ class IPCServer:
     """
 
     def __init__(self, compositor, host="127.0.0.1", port=3264,
-                 unix_socket=None, display=None):
+                 unix_socket=None, display=None, startup_info=None):
         if host is None and unix_socket is None:
             raise ValueError("at least one IPC endpoint must be configured")
         if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("port must be an integer between 0 and 65535")
         self.compositor = compositor
         self.display = display
+        self.startup_info = startup_info
         self._servers = []
         self._threads = []
         self._unix_path = None
@@ -285,6 +294,7 @@ class IPCServer:
     def _attach(self, server):
         server.compositor = self.compositor
         server.display = self.display
+        server.startup_info = self.startup_info
         server.dispatch = _IPCServerMixin.dispatch.__get__(server)
 
     def start(self):

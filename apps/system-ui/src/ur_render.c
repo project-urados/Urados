@@ -77,6 +77,7 @@ struct urr_renderer {
 
     /* KMS only. */
     int drm_fd;
+    char drm_device_path[128];
     uint32_t connector_id;
     uint32_t crtc_id;
     drmModeModeInfo mode;
@@ -418,6 +419,7 @@ static int open_kms_output(urr_renderer *r, const char *path)
             }
             if (crtc) {
                 r->drm_fd = fd;
+                snprintf(r->drm_device_path, sizeof(r->drm_device_path), "%s", path);
                 r->connector_id = conn->connector_id;
                 r->crtc_id = crtc;
                 r->mode = conn->modes[preferred];
@@ -688,6 +690,57 @@ int urr_get_info(const urr_renderer *r, urr_info *info)
     info->height = r->height;
     info->frames = r->frames;
     info->texture_count = r->texture_count;
+    return 0;
+}
+
+static void copy_graphics_string(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst_size)
+        return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    snprintf(dst, dst_size, "%s", src);
+}
+
+int urr_get_graphics_info(urr_renderer *r, urr_graphics_info *info)
+{
+    const GLubyte *value;
+
+    if (!r || !info) {
+        set_error("invalid renderer or graphics info pointer");
+        return -1;
+    }
+    memset(info, 0, sizeof(*info));
+    if (make_current(r) != 0)
+        return -1;
+
+    copy_graphics_string(info->egl_vendor, sizeof(info->egl_vendor),
+                         eglQueryString(r->display, EGL_VENDOR));
+    copy_graphics_string(info->egl_version, sizeof(info->egl_version),
+                         eglQueryString(r->display, EGL_VERSION));
+    value = glGetString(GL_VENDOR);
+    copy_graphics_string(info->gl_vendor, sizeof(info->gl_vendor),
+                         (const char *)value);
+    value = glGetString(GL_RENDERER);
+    copy_graphics_string(info->gl_renderer, sizeof(info->gl_renderer),
+                         (const char *)value);
+    value = glGetString(GL_VERSION);
+    copy_graphics_string(info->gl_version, sizeof(info->gl_version),
+                         (const char *)value);
+    value = glGetString(GL_SHADING_LANGUAGE_VERSION);
+    copy_graphics_string(info->glsl_version, sizeof(info->glsl_version),
+                         (const char *)value);
+    copy_graphics_string(info->drm_device, sizeof(info->drm_device),
+                         r->drm_device_path);
+    if (r->backend == URR_BACKEND_KMS) {
+        info->connector_id = r->connector_id;
+        info->mode_width = r->mode.hdisplay;
+        info->mode_height = r->mode.vdisplay;
+        copy_graphics_string(info->mode_name, sizeof(info->mode_name), r->mode.name);
+    }
+    release_current(r);
     return 0;
 }
 

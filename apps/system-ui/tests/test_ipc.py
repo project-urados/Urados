@@ -49,6 +49,15 @@ class IPCTests(unittest.TestCase):
         self.assertEqual(status["hardware_planes"], [7])
         self.assertEqual(status["surface_count"], 0)
 
+    def test_diagnostics_available_without_renderer(self):
+        result = self.request({"op": "diagnostics"})
+        self.assertTrue(result["ok"])
+        diagnostics = result["result"]
+        self.assertIsNone(diagnostics["renderer"])
+        self.assertIsNone(diagnostics["startup"])
+        self.assertIn("bundle", diagnostics["mesa"])
+        self.assertIn("drm_devices", diagnostics["mesa"])
+
     def test_unix_socket_submit_plan_list_and_remove(self):
         surface = {
             "surface_id": 12,
