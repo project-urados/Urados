@@ -1,6 +1,7 @@
 """PyApp entry point for the Urados System UI compositor service."""
 
 import argparse
+import logging
 import signal
 import sys
 import threading
@@ -21,7 +22,7 @@ def _arguments(argv=None):
                         help="disable TCP and use only --unix-socket")
     parser.add_argument("--renderer", choices=("auto", "kms", "offscreen", "none"),
                         default="auto",
-                        help="GPU backend: kms scans out via DRM/KMS, offscreen renders "
+                        help="CPU backend: kms scans out via DRM/KMS, offscreen renders "
                              "into memory (screenshots only), none disables drawing, "
                              "auto tries kms then offscreen (default: auto)")
     parser.add_argument("--drm-device", metavar="PATH",
@@ -62,6 +63,7 @@ def _open_renderer(args):
 
 
 def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _arguments(argv)
     host = None if args.no_tcp else args.host
 
@@ -83,7 +85,7 @@ def main(argv=None):
 
     display = None
     try:
-        with Compositor(DisplayCapabilities(gpu_available=True)) as compositor:
+        with Compositor(DisplayCapabilities(gpu_available=False)) as compositor:
             if renderer is not None:
                 from display import Display
                 display = Display(compositor, renderer)

@@ -51,7 +51,7 @@ class Display:
         """Compose the current surfaces bottom-to-top and show the result.
 
         Hardware overlay planes are planned but not yet scanned out, so every
-        layer is composited on the GPU. Layers without uploaded pixels are
+        layer is composited on the CPU. Layers without uploaded pixels are
         skipped and counted in "missing_texture".
         """
         with self._lock:

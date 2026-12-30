@@ -16,6 +16,7 @@ import threading
 
 from compositor import Surface, Transform
 from render import RenderError, URR_MAX_DIMENSION
+from window import WindowManager, LoginError
 
 
 API_VERSION = 1
@@ -83,6 +84,8 @@ class _RequestHandler(socketserver.BaseRequestHandler):
         except json.JSONDecodeError as exc:
             response = {"ok": False, "error": "invalid_json",
                         "message": "invalid JSON at character {}".format(exc.pos)}
+        except LoginError as exc:
+            response = {"ok": False, "error": "login_failed", "message": str(exc)}
         except (TypeError, ValueError) as exc:
             response = {"ok": False, "error": "invalid_argument",
                         "message": str(exc)}
@@ -143,6 +146,8 @@ class _IPCServerMixin:
                 "gpu_available": status_display.gpu_available,
                 "hardware_planes": [plane.plane_id for plane in status_display.overlay_planes],
                 "renderer": display.backend if display is not None else None,
+                "logged_in_user": self.window_manager.logged_in_user,
+                "window_count": len(self.window_manager.windows),
             }
         if operation == "diagnostics":
             return {
@@ -154,6 +159,20 @@ class _IPCServerMixin:
             surface = _surface_from_json(request.get("surface"))
             compositor.submit(surface)
             return {"surface_id": surface.surface_id, "submitted": True}
+        if operation == "login_users":
+            return {"users": self.window_manager.owner_users()}
+        if operation == "login":
+            return self.window_manager.login(request["username"], request["password"])
+        if operation == "create_window":
+            return self.window_manager.create(request)
+        if operation == "update_window":
+            return self.window_manager.update(request)
+        if operation == "pointer":
+            return self.window_manager.pointer(request)
+        if operation == "destroy_window":
+            return self.window_manager.destroy(request["window_id"])
+        if operation == "windows":
+            return {"windows": self.window_manager.list_windows()}
         if operation == "remove":
             surface_id = request.get("surface_id")
             if isinstance(surface_id, bool) or not isinstance(surface_id, int):
@@ -166,8 +185,10 @@ class _IPCServerMixin:
                 return {"surfaces": [layer["surface"] for layer in layers]}
             return {"layers": layers,
                     "gpu_surface_ids": [s.surface_id for s in frame.gpu_layers],
-                    "unavailable_surface_ids": [s.surface_id
-                                                  for s in frame.unavailable_layers]}
+                    "cpu_surface_ids": [s.surface_id for s in frame.cpu_layers],
+                    "unavailable_surface_ids": [layer.surface.surface_id
+                                                  for layer in frame.layers
+                                                  if layer.path == "unavailable"]}
         if operation == "display":
             return _require_display(display).info()
         if operation == "texture_upload":
@@ -262,6 +283,9 @@ class IPCServer:
         self.compositor = compositor
         self.display = display
         self.startup_info = startup_info
+        output_size = ((display.renderer.width, display.renderer.height)
+                       if display is not None else (1280, 720))
+        self.window_manager = WindowManager(compositor, output_size=output_size)
         self._servers = []
         self._threads = []
         self._unix_path = None
@@ -293,6 +317,7 @@ class IPCServer:
         server.compositor = self.compositor
         server.display = self.display
         server.startup_info = self.startup_info
+        server.window_manager = self.window_manager
         server.dispatch = _IPCServerMixin.dispatch.__get__(server)
 
     def start(self):

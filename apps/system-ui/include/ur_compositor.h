@@ -13,7 +13,8 @@ extern "C" {
 enum urc_path {
     URC_PATH_HARDWARE = 0,
     URC_PATH_GPU = 1,
-    URC_PATH_UNAVAILABLE = 2
+    URC_PATH_UNAVAILABLE = 2,
+    URC_PATH_CPU = 3
 };
 
 typedef struct urc_plane {
@@ -47,7 +48,7 @@ typedef struct urc_surface {
 typedef struct urc_plan_entry {
     uint64_t surface_id;
     uint64_t buffer_handle;
-    uint32_t plane_id; /* zero for GPU/unavailable paths */
+    uint32_t plane_id; /* zero for GPU/CPU/unavailable paths */
     int32_t z;
     uint32_t path; /* enum urc_path */
     uint32_t rotation;

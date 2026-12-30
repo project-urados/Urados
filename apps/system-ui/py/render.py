@@ -125,7 +125,7 @@ def _error(operation):
 
 
 class Renderer:
-    """One GPU renderer instance. Calls are not thread-safe; hold a lock."""
+    """One CPU renderer instance. Calls are not thread-safe; hold a lock."""
 
     def __init__(self, handle, lib):
         self._lib = lib

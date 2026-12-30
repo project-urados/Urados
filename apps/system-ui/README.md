@@ -1,8 +1,8 @@
 # Urados System UI compositor core
 
-The frame-planning core is C (`liburados_compositor.so`); Python 3.15 is the small PyApp entry point and `ctypes` API layer. The C library owns submitted surface metadata, stable z-ordering, transformed bounds, and per-frame assignment to a compatible hardware plane, GPU fallback, or unavailable path. The Python wrapper keeps the surface API convenient and serializes calls to the native instance.
+The frame-planning core is C (`liburados_compositor.so`); Python 3.15 is the small PyApp entry point and `ctypes` API layer. The C library owns submitted surface metadata, stable z-ordering, transformed bounds, and per-frame assignment to a compatible hardware plane or the CPU compositor. The Python wrapper keeps the surface API convenient and serializes calls to the native instance.
 
-System UI also contains a CPU renderer (`liburados_render.so`, see [Rendering](#rendering)). Clients upload pixels with `texture_upload`, and `present` composites every submitted surface bottom-to-top in a CPU RGBA framebuffer. The KMS backend copies that framebuffer into a DRM dumb buffer for scanout; the offscreen backend keeps it in memory for screenshots. No Vulkan, OpenGL, EGL, GBM, Mesa, or GPU userspace runtime is required for composition or display output. Hardware overlay planes are planned but not yet committed.
+System UI also contains a CPU renderer (`liburados_render.so`, see [Rendering](#rendering)). Clients upload pixels with `texture_upload`, and `present` composites every submitted surface bottom-to-top in a CPU RGBA framebuffer. The KMS backend copies that framebuffer into a DRM dumb buffer for scanout; the offscreen backend keeps it in memory for screenshots. The packaged System UI does not load a GPU renderer or Vulkan bridge.
 
 ## Build and test
 
@@ -79,7 +79,7 @@ instead of TCP:
 # TCP on every IPv4 interface (unauthenticated; only use on a trusted network)
 python3 apps/system-ui/py/main.py --host 0.0.0.0 --port 3264
 
-# Choose the GPU backend: auto (default), kms, offscreen, or none
+# Choose the CPU display backend: auto (default), kms, offscreen, or none
 python3 apps/system-ui/py/main.py --renderer kms --drm-device /dev/dri/card0
 python3 apps/system-ui/py/main.py --renderer offscreen --size 1280x720
 
@@ -95,9 +95,10 @@ followed by `\n`, and then disconnects. Requests are limited to 64 KiB. Every
 response includes `ok`; successful responses contain `result`, while errors
 contain stable `error` and `message` fields.
 
-Supported operations are `ping`, `status`, `diagnostics`, `submit`, `remove`,
-`list`, `plan`, `display`, `texture_upload`, `texture_remove`, `present`, and
-`screenshot`.
+Supported operations are `ping`, `status`, `diagnostics`, `login_users`,
+`login`, `create_window`, `update_window`, `pointer`, `windows`,
+`destroy_window`, `submit`, `remove`, `list`, `plan`, `display`,
+`texture_upload`, `texture_remove`, `present`, and `screenshot`.
 For example:
 
 ```json
@@ -113,6 +114,22 @@ pixels on the screen, take screenshots, and change the layout.
 
 Requests are limited to 64 KiB, except `texture_upload`, which may carry up to
 32 MiB so that one request can hold a full frame.
+
+### Windows and login
+
+`create_window` creates a basic window backed by a normal surface. It accepts
+`fullscreen` and `resizable` options; non-fullscreen windows can be moved with
+`pointer` using `action: "move"` and resized with `action: "resize"`. A
+fullscreen window is pinned to the current output and cannot be moved or
+resized until `update_window` sets `fullscreen` to false. `windows` returns the
+current window state.
+
+`login_users` returns users in the Unix `owners` group, including users whose
+primary group is `owners`. `login` accepts a selected `username` and a dummy
+`password`; for this first display implementation the username itself is the
+valid password. Every attempt prints `LOGIN_ATTEMPT user=<name> result=<correct|incorrect>`
+to the System UI console. This is deliberately a test hook, not production
+authentication.
 
 ## Rendering
 

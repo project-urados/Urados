@@ -292,7 +292,7 @@ int urc_build_plan(const urc_compositor *compositor, urc_plan_entry *entries,
         entry->plane_id = selected ? selected->plane_id : 0;
         entry->z = surface->z;
         entry->path = selected ? URC_PATH_HARDWARE :
-                      compositor->gpu_available ? URC_PATH_GPU : URC_PATH_UNAVAILABLE;
+                      compositor->gpu_available ? URC_PATH_GPU : URC_PATH_CPU;
         entry->rotation = surface->rotation;
         entry->x = surface->x;
         entry->y = surface->y;

@@ -114,7 +114,7 @@ class LayerDecision:
 
 @dataclass(frozen=True)
 class FramePlan:
-    # Bottom-to-top order. GPU layers are left in this order for the renderer.
+    # Bottom-to-top order. CPU layers are left in this order for the renderer.
     layers: Tuple[LayerDecision, ...]
 
     @property
@@ -122,8 +122,15 @@ class FramePlan:
         return tuple(item.surface for item in self.layers if item.path == "gpu")
 
     @property
+    def cpu_layers(self) -> Tuple[Surface, ...]:
+        return tuple(item.surface for item in self.layers if item.path == "cpu")
+
+    @property
     def unavailable_layers(self) -> Tuple[Surface, ...]:
-        return tuple(item.surface for item in self.layers if item.path == "unavailable")
+        # Keep the historical accessor useful to callers that treated the
+        # no-GPU fallback as unavailable; new callers should use cpu_layers.
+        return tuple(item.surface for item in self.layers
+                     if item.path in ("cpu", "unavailable"))
 
 
 class Compositor:
@@ -170,6 +177,7 @@ class Compositor:
                     native.URC_PATH_HARDWARE: "hardware",
                     native.URC_PATH_GPU: "gpu",
                     native.URC_PATH_UNAVAILABLE: "unavailable",
+                    native.URC_PATH_CPU: "cpu",
                 }.get(item.path)
                 if path is None:
                     raise RuntimeError("native compositor returned an unknown path")
