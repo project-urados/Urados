@@ -41,6 +41,22 @@ class _Info(ctypes.Structure):
     ]
 
 
+class _GraphicsInfo(ctypes.Structure):
+    _fields_ = [
+        ("egl_vendor", ctypes.c_char * 128),
+        ("egl_version", ctypes.c_char * 128),
+        ("gl_vendor", ctypes.c_char * 128),
+        ("gl_renderer", ctypes.c_char * 256),
+        ("gl_version", ctypes.c_char * 256),
+        ("glsl_version", ctypes.c_char * 128),
+        ("drm_device", ctypes.c_char * 128),
+        ("mode_name", ctypes.c_char * 32),
+        ("connector_id", ctypes.c_uint32),
+        ("mode_width", ctypes.c_uint32),
+        ("mode_height", ctypes.c_uint32),
+    ]
+
+
 class _Layer(ctypes.Structure):
     _fields_ = [
         ("buffer_handle", ctypes.c_uint64),
@@ -78,6 +94,10 @@ def _load():
         lib.urr_last_error.restype = ctypes.c_char_p
         lib.urr_get_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Info)]
         lib.urr_get_info.restype = ctypes.c_int
+        lib.urr_get_graphics_info.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(_GraphicsInfo),
+        ]
+        lib.urr_get_graphics_info.restype = ctypes.c_int
         lib.urr_texture_upload.argtypes = [
             ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
             ctypes.c_uint32, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
@@ -155,6 +175,35 @@ class Renderer:
             "frames": info.frames,
             "textures": info.texture_count,
         }
+
+    @staticmethod
+    def _decode(value):
+        return bytes(value).split(b"\0", 1)[0].decode("utf-8", "replace")
+
+    def graphics_info(self):
+        """Return EGL/GL implementation strings and selected DRM output."""
+        info = _GraphicsInfo()
+        if self._lib.urr_get_graphics_info(self._handle, ctypes.byref(info)) != 0:
+            raise _error("urr_get_graphics_info")
+        result = {
+            "egl_vendor": self._decode(info.egl_vendor),
+            "egl_version": self._decode(info.egl_version),
+            "gl_vendor": self._decode(info.gl_vendor),
+            "gl_renderer": self._decode(info.gl_renderer),
+            "gl_version": self._decode(info.gl_version),
+            "glsl_version": self._decode(info.glsl_version),
+            "drm_device": self._decode(info.drm_device) or None,
+        }
+        if self.backend == "kms":
+            result["kms_output"] = {
+                "connector_id": info.connector_id,
+                "mode": self._decode(info.mode_name) or None,
+                "width": info.mode_width,
+                "height": info.mode_height,
+            }
+        else:
+            result["kms_output"] = None
+        return result
 
     def upload_texture(self, buffer_handle, width, height, pixel_format, stride, data):
         """Upload or replace a texture; data must hold stride * height bytes."""

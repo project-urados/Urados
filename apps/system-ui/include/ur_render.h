@@ -50,6 +50,21 @@ typedef struct urr_info {
     size_t texture_count;
 } urr_info;
 
+/* Bounded runtime details for diagnostics; all strings are NUL-terminated. */
+typedef struct urr_graphics_info {
+    char egl_vendor[128];
+    char egl_version[128];
+    char gl_vendor[128];
+    char gl_renderer[256];
+    char gl_version[256];
+    char glsl_version[128];
+    char drm_device[128];
+    char mode_name[32];
+    uint32_t connector_id;
+    uint32_t mode_width;
+    uint32_t mode_height;
+} urr_graphics_info;
+
 /*
  * One composited layer, bottom-to-top order. (x, y, width, height) is the
  * destination rectangle in output pixels, already scaled by the compositor.
@@ -81,6 +96,9 @@ void urr_destroy(urr_renderer *renderer);
 const char *urr_last_error(void);
 
 int urr_get_info(const urr_renderer *renderer, urr_info *info);
+
+/* Query the active EGL/GL implementation and selected KMS output, if any. */
+int urr_get_graphics_info(urr_renderer *renderer, urr_graphics_info *info);
 
 /*
  * Upload or replace the texture for buffer_handle. stride is the number of

@@ -26,6 +26,18 @@ class Display:
         info["surface_count"] = self.compositor.surface_count
         return info
 
+    def diagnostics(self):
+        """Return bounded renderer and EGL/GL implementation details."""
+        with self._lock:
+            info = self.renderer.info()
+            try:
+                info["graphics"] = self.renderer.graphics_info()
+            except Exception as exc:
+                # Keep diagnostics available even if a secondary GL query fails.
+                info["graphics_error"] = str(exc)
+        info["surface_count"] = self.compositor.surface_count
+        return info
+
     def upload_texture(self, buffer_handle, width, height, pixel_format, stride, data):
         with self._lock:
             self.renderer.upload_texture(buffer_handle, width, height,
@@ -82,4 +94,3 @@ class Display:
     def close(self):
         with self._lock:
             self.renderer.close()
-

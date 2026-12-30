@@ -95,8 +95,9 @@ followed by `\n`, and then disconnects. Requests are limited to 64 KiB. Every
 response includes `ok`; successful responses contain `result`, while errors
 contain stable `error` and `message` fields.
 
-Supported operations are `ping`, `status`, `submit`, `remove`, `list`, `plan`,
-`display`, `texture_upload`, `texture_remove`, `present`, and `screenshot`.
+Supported operations are `ping`, `status`, `diagnostics`, `submit`, `remove`,
+`list`, `plan`, `display`, `texture_upload`, `texture_remove`, `present`, and
+`screenshot`.
 For example:
 
 ```json
@@ -138,6 +139,99 @@ The renderer needs EGL, GLES2, GBM and libdrm at build time and runtime
 may hold DRM master: stop any other display server first. The offscreen
 backend uses Mesa's surfaceless EGL platform and needs no display, so it runs
 in headless CI.
+
+### App-local Mesa runtime and diagnostics
+
+The System UI can use a staged Mesa runtime under
+`apps/system-ui/lib/mesa-runtime/`. PyApp copies that directory beside the
+native libraries; the renderer library's RUNPATH points to the bundle. At startup the Python
+wrapper sets Mesa's DRI-driver and EGL vendor-manifest paths before the EGL
+library is loaded. No X11 or Wayland platform is required or desired for this
+KMS-oriented configuration; this does not install a window system, compositor,
+desktop environment, or display utilities.
+
+This packaging step does **not** build Mesa or remove Mesa's build-time
+dependencies. Build Mesa separately for the target ABI with the upstream
+Meson/Ninja toolchain, including the drivers you intend to stage. This example
+builds Iris and both Gallium AMD driver families:
+
+```sh
+meson setup build-mesa mesa-src \
+  -Dprefix="$PWD/mesa-prefix" -Dbuildtype=release \
+  '-Dplatforms=[]' -Degl-native-platform=drm \
+  -Degl=enabled -Dgbm=enabled -Dgles2=enabled \
+  -Dgallium-drivers=iris,radeonsi,r600 -Dglx=disabled '-Dvulkan-drivers=[]'
+ninja -C build-mesa
+ninja -C build-mesa install
+```
+
+Mesa options vary by release and target; review `meson configure build-mesa` and
+confirm that X11 and Wayland support are not enabled. The configuration above
+is for the existing GLES2/GBM/DRM renderer, not Vulkan. Mesa itself remains
+C/C++ driver code and is not replaced by Python 3.15. The System UI staging
+script requires an x86_64 Linux build host, `ldd`, `patchelf`, an installed
+target-matching prefix, and the matching Mesa source tree. Example:
+
+```sh
+make -C apps/system-ui stage-mesa-runtime \
+  MESA_PREFIX="$PWD/mesa-prefix" \
+  MESA_SOURCE="$PWD/mesa-src" \
+  MESA_VERSION="26.3.3" \
+  MESA_NOTICES="$PWD/mesa-dependency-notices" \
+  MESA_DRIVERS="iris,radeonsi,r600"
+```
+
+`MESA_DRIVERS` is a comma-separated selection and defaults to `iris` to retain
+the Intel-first behavior. Supported names are `iris`, `radeonsi`, `r600`,
+`i965`, and `swrast`; select only drivers built into the Mesa prefix. The
+stager prefers each driver's named `*_dri.so` module and can materialize that
+driver-name alias from a shared Gallium DRI module (including versioned
+`libgallium-*.so` layouts). It stops with an error if a requested driver has
+no matching module. Mesa output naming varies across releases, so inspect the
+installed prefix and the build's `meson configure` output.
+
+`MESA_NOTICES` must contain the license/copyright notices for every bundled
+non-glibc dependency (for example, dependency libraries pulled in by the Mesa
+build). The staging script copies those files but cannot prove that the set is
+complete; inspect the generated manifest's `libraries` list and verify notice
+coverage before redistribution. Mesa's source `licenses/` directory is copied
+separately because most Mesa code is MIT but individual files and components
+can use other terms. This bundle is not a licensing clearance or legal opinion;
+retain the notices, source/version provenance, and applicable obligations for
+the exact binaries shipped. See [Mesa's license guidance](https://docs.mesa3d.org/license.html).
+
+The stager copies only the selected driver modules and their non-glibc shared
+library closure as regular files so PyApp can package them. Mesa's `radeonsi`
+driver targets AMD Southern Islands (GCN) and newer GPUs; `r600` targets the
+older R600 through Northern Islands (Terascale) generations. This is not a
+guarantee of support for every Intel or AMD device: confirm the exact GPU,
+Mesa build options, module availability, and userspace ABI. AMD additionally
+requires a compatible kernel `amdgpu` DRM driver and the appropriate firmware
+for the device. Neither kernel drivers nor GPU firmware are bundled; likewise,
+the manifest reports system ABI dependencies that remain provided by the OS.
+Build against a compatible x86_64 userspace/glibc baseline and validate on the
+actual target hardware. See [Mesa's driver overview](https://docs.mesa3d.org/sourcetree.html)
+and [Linux AMDGPU documentation](https://www.kernel.org/doc/html/v5.12/gpu/amdgpu.html)
+for version-specific hardware and kernel details.
+
+Install the bundle with the System UI app payload, not in `initvendorfs`.
+`initvendorfs` may prepare hardware and `/dev`, but this service starts later;
+its non-root app identity needs read/write access to the selected
+`/dev/dri/cardN`, and must be able to acquire DRM master. Provision node
+ownership/permissions for the service and ensure another display server is not
+holding DRM master. The `diagnostics` IPC operation is additive and leaves the
+existing `status` response unchanged. It reports the requested/selected
+renderer and fallback/failure reason, live EGL/GL strings and KMS output when a
+renderer is active, plus Mesa bundle readiness and DRM-node permissions. Query
+it with:
+
+```sh
+printf '{"op":"diagnostics"}\n' | nc 127.0.0.1 3264
+```
+
+The build notes above follow the [Mesa Meson documentation](https://docs.mesa3d.org/meson.html)
+and [EGL documentation](https://docs.mesa3d.org/egl.html); options must be
+checked against the Mesa version actually built.
 
 To try it from a shell, with the service running:
 
