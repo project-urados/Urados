@@ -16,7 +16,6 @@ import threading
 
 from compositor import Surface, Transform
 from render import RenderError, URR_MAX_DIMENSION
-from mesa_runtime import diagnostics as mesa_diagnostics
 
 
 API_VERSION = 1
@@ -150,7 +149,6 @@ class _IPCServerMixin:
                 "api_version": API_VERSION,
                 "startup": getattr(self, "startup_info", None),
                 "renderer": display.diagnostics() if display is not None else None,
-                "mesa": mesa_diagnostics(),
             }
         if operation == "submit":
             surface = _surface_from_json(request.get("surface"))

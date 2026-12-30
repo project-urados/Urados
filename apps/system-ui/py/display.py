@@ -1,8 +1,8 @@
-"""Couples the compositor frame plan to the GPU renderer.
+"""Couples the compositor frame plan to the CPU renderer.
 
 The compositor decides stacking order and output bounds; the renderer owns
 the textures and draws the layers. Every call is serialized because the
-renderer is a single EGL context.
+renderer instance is not thread-safe.
 """
 
 import threading
@@ -27,7 +27,7 @@ class Display:
         return info
 
     def diagnostics(self):
-        """Return bounded renderer and EGL/GL implementation details."""
+        """Return bounded renderer and DRM/KMS output details."""
         with self._lock:
             info = self.renderer.info()
             try:

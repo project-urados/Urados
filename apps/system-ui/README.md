@@ -2,7 +2,7 @@
 
 The frame-planning core is C (`liburados_compositor.so`); Python 3.15 is the small PyApp entry point and `ctypes` API layer. The C library owns submitted surface metadata, stable z-ordering, transformed bounds, and per-frame assignment to a compatible hardware plane, GPU fallback, or unavailable path. The Python wrapper keeps the surface API convenient and serializes calls to the native instance.
 
-System UI also contains a GPU renderer (`liburados_render.so`, see [Rendering](#rendering)). Clients upload pixels with `texture_upload`, and `present` composites every submitted surface bottom-to-top through OpenGL ES 2.0 (EGL on Mesa). It scans out through DRM/KMS when a connected display is found, or renders offscreen for screenshots. Buffers are copied into GPU textures rather than imported as DMA-BUFs, and hardware overlay planes are planned but not yet committed.
+System UI also contains a CPU renderer (`liburados_render.so`, see [Rendering](#rendering)). Clients upload pixels with `texture_upload`, and `present` composites every submitted surface bottom-to-top in a CPU RGBA framebuffer. The KMS backend copies that framebuffer into a DRM dumb buffer for scanout; the offscreen backend keeps it in memory for screenshots. No Vulkan, OpenGL, EGL, GBM, Mesa, or GPU userspace runtime is required for composition or display output. Hardware overlay planes are planned but not yet committed.
 
 ## Build and test
 
@@ -134,11 +134,10 @@ a PNG as base64 and works only with the offscreen backend.
 `--renderer kms`, startup fails when no connected output is found. Without a
 renderer (`--renderer none`), texture operations return `renderer_unavailable`.
 
-The renderer needs EGL, GLES2, GBM and libdrm at build time and runtime
-(Mesa). KMS needs read/write access to `/dev/dri/cardN`, and no other process
-may hold DRM master: stop any other display server first. The offscreen backend
-uses Mesa's surfaceless EGL platform and needs no display, so it runs in
-headless CI.
+The renderer needs only libdrm headers and library support at build time. KMS
+needs read/write access to `/dev/dri/cardN`, and no other process may hold DRM
+master: stop any other display server first. The offscreen backend is entirely
+CPU-backed and runs without a display server or graphics userspace stack.
 
 ### Vulkan AMD/Intel bridge for Python
 
@@ -179,113 +178,20 @@ Mesa or the Vulkan loader are redistributed instead of provided by Debian,
 retain their upstream notices and review the exact source-file licenses; Mesa
 is predominantly MIT but is not uniformly single-license.
 
-### App-local Mesa runtime and diagnostics
+### CPU compositor and DRM/KMS output
 
-The System UI can use a staged Mesa runtime under
-`apps/system-ui/lib/mesa-runtime/`. PyApp copies that directory beside the
-native libraries; the renderer library's RUNPATH points to the bundle. At startup the Python
-wrapper sets Mesa's DRI-driver and EGL vendor-manifest paths before the EGL
-library is loaded. No X11 or Wayland platform is required or desired for this
-KMS-oriented configuration; this does not install a window system, compositor,
-desktop environment, or display utilities.
+The renderer deliberately does not load or link Vulkan, OpenGL, EGL, GBM, or
+Mesa. Texture uploads are converted to tightly packed RGBA in native memory;
+composition performs nearest-neighbor scaling, quarter-turn rotation, straight
+alpha blending, and z-ordering on the CPU. The offscreen backend exposes this
+buffer through `urr_read_pixels`. The KMS backend allocates a Linux DRM dumb
+buffer with `DRM_IOCTL_MODE_CREATE_DUMB`, maps it, creates a framebuffer, and
+uses `drmModeSetCrtc` for scanout. It requires DRM master rights and a connected
+output, but it does not require a GPU driver userspace library.
 
-This packaging step does **not** build Mesa or remove Mesa's build-time
-dependencies. Build Mesa separately for the target ABI with the upstream
-Meson/Ninja toolchain, including the drivers you intend to stage. This example
-builds Iris and both Gallium AMD driver families:
-
-```sh
-meson setup build-mesa mesa-src \
-  -Dprefix="$PWD/mesa-prefix" -Dbuildtype=release \
-  '-Dplatforms=[]' -Degl-native-platform=drm \
-  -Degl=enabled -Dgbm=enabled -Dgles2=enabled \
-  -Dgallium-drivers=iris,radeonsi,r600 -Dglx=disabled '-Dvulkan-drivers=[]'
-ninja -C build-mesa
-ninja -C build-mesa install
-```
-
-Mesa options vary by release and target; review `meson configure build-mesa` and
-confirm that X11 and Wayland support are not enabled. The configuration above
-is for the existing GLES2/GBM/DRM renderer, not Vulkan. Mesa itself remains
-C/C++ driver code and is not replaced by Python 3.15. The System UI staging
-script requires an x86_64 Linux build host, `ldd`, `patchelf`, an installed
-target-matching prefix, and the matching Mesa source tree. Example:
-
-```sh
-make -C apps/system-ui stage-mesa-runtime \
-  MESA_PREFIX="$PWD/mesa-prefix" \
-  MESA_SOURCE="$PWD/mesa-src" \
-  MESA_VERSION="26.3.3" \
-  MESA_NOTICES="$PWD/mesa-dependency-notices" \
-  MESA_DRIVERS="iris,radeonsi,r600"
-```
-
-`MESA_DRIVERS` is a comma-separated selection and defaults to `iris` to retain
-the Intel-first behavior. Supported names are `iris`, `radeonsi`, `r600`,
-`i965`, and `swrast`; select only drivers built into the Mesa prefix. The
-stager prefers each driver's named `*_dri.so` module and can materialize that
-driver-name alias from a shared Gallium DRI module (including versioned
-`libgallium-*.so` layouts). It stops with an error if a requested driver has
-no matching module. Mesa output naming varies across releases, so inspect the
-installed prefix and the build's `meson configure` output.
-
-`MESA_NOTICES` must contain the license/copyright notices for every bundled
-non-glibc dependency (for example, dependency libraries pulled in by the Mesa
-build). The staging script copies those files but cannot prove that the set is
-complete; inspect the generated manifest's `libraries` list and verify notice
-coverage before redistribution. Mesa's source `licenses/` directory is copied
-separately because most Mesa code is MIT but individual files and components
-can use other terms. This bundle is not a licensing clearance or legal opinion;
-retain the notices, source/version provenance, and applicable obligations for
-the exact binaries shipped. See [Mesa's license guidance](https://docs.mesa3d.org/license.html).
-
-The stager copies only the selected driver modules and their non-glibc shared
-library closure as regular files so PyApp can package them. Mesa's `radeonsi`
-driver targets AMD Southern Islands (GCN) and newer GPUs; `r600` targets the
-older R600 through Northern Islands (Terascale) generations. This is not a
-guarantee of support for every Intel or AMD device: confirm the exact GPU,
-Mesa build options, module availability, and userspace ABI. AMD additionally
-requires a compatible kernel `amdgpu` DRM driver and the appropriate firmware
-for the device. Neither kernel drivers nor GPU firmware are bundled; likewise,
-the manifest reports system ABI dependencies that remain provided by the OS.
-Build against a compatible x86_64 userspace/glibc baseline and validate on the
-actual target hardware. See [Mesa's driver overview](https://docs.mesa3d.org/sourcetree.html)
-and [Linux AMDGPU documentation](https://www.kernel.org/doc/html/v5.12/gpu/amdgpu.html)
-for version-specific hardware and kernel details.
-
-Install the bundle with the System UI app payload, not in `initvendorfs`.
-`initvendorfs` may prepare hardware and `/dev`, but this service starts later;
-its non-root app identity needs read/write access to the selected
-`/dev/dri/cardN`, and must be able to acquire DRM master. Provision node
-ownership/permissions for the service and ensure another display server is not
-holding DRM master. The `diagnostics` IPC operation is additive and leaves the
-existing `status` response unchanged. It reports the requested/selected
-renderer and fallback/failure reason, live EGL/GL strings and KMS output when a
-renderer is active, plus Mesa bundle readiness and DRM-node permissions. Query
-it with:
-
-```sh
-printf '{"op":"diagnostics"}\n' | nc 127.0.0.1 3264
-```
-
-The build notes above follow the [Mesa Meson documentation](https://docs.mesa3d.org/meson.html)
-and [EGL documentation](https://docs.mesa3d.org/egl.html); options must be
-checked against the Mesa version actually built.
-
-To try it from a shell, with the service running:
-
-```sh
-python3 apps/system-ui/tools/draw_image.py                       # built-in test pattern
-python3 apps/system-ui/tools/draw_image.py photo.ppm --x 100 --y 50 --rotation 90
-python3 apps/system-ui/tools/draw_image.py --screenshot shot.png  # offscreen only
-python3 apps/system-ui/tools/draw_image.py --remove               # clear one surface
-```
-
-`draw_image.py` reads binary PPM (`P6`). Convert other formats first, for
-example `ffmpeg -i in.jpg photo.ppm`.
-
-The control API does not yet separate clients: every connection shares one
-compositor and one set of textures.
+The legacy EGL/GL fields in `urr_graphics_info` remain in the C ABI so existing
+Python 3.15 `ctypes` callers continue to work; they are returned as empty
+strings. KMS device, connector, and mode fields remain populated.
 
 ## Surface API
 

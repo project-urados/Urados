@@ -5,6 +5,5 @@ native-lib=liburados_render.so:src/ur_render.c
 native-lib=liburados_vulkan.so:src/ur_vulkan.c
 native-cflags=-std=c11 -Wall -Wextra -Werror
 native-cflags=-I/usr/include/libdrm
-native-ldflags=-lm -Wl,--as-needed -lEGL -lGLESv2 -lgbm -ldrm
-native-ldflags=-Wl,-rpath,$ORIGIN/mesa-runtime/lib
+native-ldflags=-lm -Wl,--as-needed -ldrm
 native-ldflags=-ldl

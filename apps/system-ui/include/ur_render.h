@@ -2,13 +2,12 @@
 #define UR_RENDER_H
 
 /*
- * GPU renderer for the Urados System UI.
+ * CPU compositor for the Urados System UI.
  *
- * Client pixels are uploaded as textures and composited with OpenGL ES 2.0
- * (through EGL and Mesa) onto either:
- *   - URR_BACKEND_OFFSCREEN: an RGBA framebuffer object, read back with
+ * Client pixels are copied into CPU RGBA storage and composited onto either:
+ *   - URR_BACKEND_OFFSCREEN: an RGBA framebuffer, read back with
  *     urr_read_pixels(). Used for tests, screenshots and headless hosts.
- *   - URR_BACKEND_KMS: a GBM surface scanned out through DRM/KMS page flips.
+ *   - URR_BACKEND_KMS: a DRM dumb buffer scanned out through DRM/KMS.
  */
 
 #include <stddef.h>
@@ -97,7 +96,7 @@ const char *urr_last_error(void);
 
 int urr_get_info(const urr_renderer *renderer, urr_info *info);
 
-/* Query the active EGL/GL implementation and selected KMS output, if any. */
+/* Query the selected KMS output, if any; legacy EGL/GL fields are empty. */
 int urr_get_graphics_info(urr_renderer *renderer, urr_graphics_info *info);
 
 /*
@@ -118,7 +117,7 @@ int urr_texture_remove(urr_renderer *renderer, uint64_t buffer_handle,
 /*
  * Composite layers (bottom-to-top) over a cleared background and present the
  * result. Layers whose buffer has no texture are skipped and not counted in
- * drawn. For KMS this also queues a page flip and waits for it to complete.
+ * drawn. For KMS this copies the CPU framebuffer into the dumb scanout buffer.
  */
 int urr_render_frame(urr_renderer *renderer, const urr_layer *layers,
                      size_t count, size_t *drawn);

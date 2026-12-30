@@ -7,7 +7,6 @@ import threading
 
 from compositor import Compositor, DisplayCapabilities
 from ipc import IPCServer
-from mesa_runtime import configure_mesa_runtime
 
 
 def _arguments(argv=None):
@@ -66,7 +65,6 @@ def main(argv=None):
     args = _arguments(argv)
     host = None if args.no_tcp else args.host
 
-    mesa_info = configure_mesa_runtime()
     renderer, reason = _open_renderer(args)
     startup_info = {
         "requested": args.renderer,
@@ -74,7 +72,6 @@ def main(argv=None):
         "fallback_reason": reason if renderer is not None else None,
         "failure_reason": reason if renderer is None else None,
         "drm_device_override": args.drm_device,
-        "mesa_bundle_available": mesa_info["bundle"]["available"],
     }
     if renderer is None:
         print("System UI renderer unavailable: {}".format(reason), file=sys.stderr, flush=True)

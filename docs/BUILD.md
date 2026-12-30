@@ -73,13 +73,11 @@ If you only need `usysctl`:
 sudo apt install build-essential pkg-config libxml2-dev
 ```
 
-The System UI GPU renderer (`apps/system-ui`, `liburados_render.so`) needs
-Mesa EGL/GLES2 and GBM/libdrm headers:
+The System UI renderer (`apps/system-ui`, `liburados_render.so`) uses CPU
+composition and DRM/KMS dumb-buffer scanout, and needs only libdrm headers:
 
 ```sh
-sudo apt install \
-  libegl-dev libgles-dev libgbm-dev libdrm-dev \
-  libegl-mesa0 libgl1-mesa-dri
+sudo apt install libdrm-dev
 ```
 
 ### Fedora or RHEL-like systems

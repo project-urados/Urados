@@ -55,8 +55,7 @@ class IPCTests(unittest.TestCase):
         diagnostics = result["result"]
         self.assertIsNone(diagnostics["renderer"])
         self.assertIsNone(diagnostics["startup"])
-        self.assertIn("bundle", diagnostics["mesa"])
-        self.assertIn("drm_devices", diagnostics["mesa"])
+        self.assertNotIn("mesa", diagnostics)
 
     def test_unix_socket_submit_plan_list_and_remove(self):
         surface = {

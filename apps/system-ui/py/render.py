@@ -1,7 +1,7 @@
-"""ctypes wrapper for the GPU renderer (liburados_render.so).
+"""ctypes wrapper for the CPU renderer (liburados_render.so).
 
-The renderer is loaded lazily so that compositor-only builds and tests keep
-working when EGL, GBM or libdrm are not installed.
+The renderer is loaded lazily so compositor-only builds and tests do not need
+to load it until a display backend is selected.
 """
 
 import ctypes
@@ -28,7 +28,7 @@ SUPPORTED_FORMATS = {
 
 
 class RenderError(RuntimeError):
-    """A GPU renderer call failed; the message comes from the native library."""
+    """A renderer call failed; the message comes from the native library."""
 
 
 class _Info(ctypes.Structure):
@@ -138,7 +138,7 @@ class Renderer:
 
     @classmethod
     def offscreen(cls, width, height):
-        """Render into an offscreen target (Mesa surfaceless EGL)."""
+        """Render into an offscreen CPU target."""
         if not (0 < width <= URR_MAX_DIMENSION and 0 < height <= URR_MAX_DIMENSION):
             raise ValueError("offscreen size must be 1..{} per side".format(URR_MAX_DIMENSION))
         lib = _load()
@@ -181,7 +181,7 @@ class Renderer:
         return bytes(value).split(b"\0", 1)[0].decode("utf-8", "replace")
 
     def graphics_info(self):
-        """Return EGL/GL implementation strings and selected DRM output."""
+        """Return legacy empty graphics fields and selected DRM output."""
         info = _GraphicsInfo()
         if self._lib.urr_get_graphics_info(self._handle, ctypes.byref(info)) != 0:
             raise _error("urr_get_graphics_info")
