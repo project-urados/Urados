@@ -1,6 +1,7 @@
 """PyApp entry point for the native System UI compositor control service."""
 
 import argparse
+import signal
 import threading
 
 from compositor import Compositor, DisplayCapabilities
@@ -38,10 +39,16 @@ def main(argv=None):
             if host == "0.0.0.0":
                 print("WARNING: TCP control API is unauthenticated and exposed on all IPv4 interfaces.",
                       flush=True)
+            stop_event = threading.Event()
+            previous_sigterm = signal.signal(
+                signal.SIGTERM, lambda _signum, _frame: stop_event.set()
+            )
             try:
-                threading.Event().wait()
+                stop_event.wait()
             except KeyboardInterrupt:
                 pass
+            finally:
+                signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":

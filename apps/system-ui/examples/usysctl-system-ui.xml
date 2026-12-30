@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Merge this service into /data/system/etc/usysctl.d.xml.
+  The executable path assumes the repository's default PREFIX=/urados/local;
+  update it if the target image installs urpkg elsewhere.
+-->
+<usysctl>
+  <service name="system-ui"
+           exec="/urados/local/bin/urpkg"
+           log="/run/system-ui.log"
+           autostart="yes"
+           respawn="yes"
+           stop_timeout="10">
+    <args>start system-ui --host 127.0.0.1 --port 3264</args>
+  </service>
+</usysctl>

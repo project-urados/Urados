@@ -4,5 +4,10 @@ log starting services
 # Include the network services (uinit-netd and uinit-resolved).
 run network.uinit
 
+# Start the service supervisor after /run and persistent filesystems are ready.
+# It reads /data/system/etc/usysctl.d.xml and manages the System UI daemon.
+exec -- /bin/busybox mkdir -p /run/usysctl
+optional spawn -- /urados/local/bin/usysctl daemon -f
+
 # Runs as the nobody account, with its own PID and no root privileges.
 exec user=nobody group=nogroup groups=nogroup -- /bin/true

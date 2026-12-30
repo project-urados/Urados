@@ -30,8 +30,44 @@ Install using the administrator-approved system-app flow in `docs/PACKAGE-MANAGE
 
 ```sh
 sudo urpkg install --system system-ui-0.1.0.zip
-sudo urpkg start system-ui
 ```
+
+## Always-on daemon integration
+
+For a persistent service, run System UI under Urados' `usysctl` supervisor
+rather than starting it in an interactive shell. The supervisor starts the
+service at daemon startup and respawns it after unexpected exits. It applies a
+crash-loop backoff and disables a service after repeated rapid failures, so a
+broken build will not spin forever. The example Uinit `services.uinit` now
+creates `/run/usysctl` and starts `usysctl daemon -f` during boot.
+
+Install `apps/system-ui/examples/usysctl-system-ui.xml` as the active
+`/data/system/etc/usysctl.d.xml` if you do not already have a `usysctl`
+configuration. If you already have one, merge its `<service name="system-ui">`
+element into the existing `<usysctl>` root instead of replacing the other
+services. The example assumes the default install prefix `/urados/local`; edit
+the `exec` path if the target uses another prefix. Install the configured file
+before enabling the Uinit service unit:
+
+```sh
+sudo install -D -m 0644 apps/system-ui/examples/usysctl-system-ui.xml \
+  /data/system/etc/usysctl.d.xml
+sudo /urados/local/bin/usysctl daemon -f
+```
+
+For device boot, deploy the updated example
+`init/examples/root/urados/etc/urados/init/hw/units/services.uinit` and ensure
+the System UI package and `usysctl` configuration are installed. The service
+listens on `127.0.0.1:3264`, so local apps can connect without exposing its
+unauthenticated control API to the network. Check the service with
+`/urados/local/bin/usysctl status system-ui`; stdout and stderr are written to
+`/run/system-ui.log`. `usysctl`'s own socket is `/run/usysctl/usysctl.sock`.
+
+This makes the compositor process persistent and supervised; it does not yet
+create a visible desktop. The current implementation plans layers and serves
+metadata only. A real stable GUI still needs display discovery, a renderer,
+buffer import, frame presentation, input handling, and recovery from display
+commit failures.
 
 ## Prototype IPC API
 
