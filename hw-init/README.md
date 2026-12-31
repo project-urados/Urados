@@ -46,9 +46,10 @@ The invocation is compatible with BusyBox `modprobe` because it uses only:
 modprobe MODULE_OR_MODALIAS
 ```
 
-It does not pass kmod-only `-d` or `-S` options. If `--modprobe` points
-directly to a BusyBox binary, such as `/bin/busybox`, `hw-init` invokes it as
-the `modprobe` applet. A normal `/sbin/modprobe` BusyBox symlink works too.
+It does not pass kmod-only `-d` or `-S` options. If `--modprobe` points directly
+to a BusyBox binary, such as `/bin/busybox`, `hw-init` executes that binary with
+`argv[0]` set to `modprobe`, which is the portable multi-call applet form. A
+normal `/sbin/modprobe` BusyBox symlink works too.
 
 ## Configuration and hardware discovery
 

@@ -387,15 +387,15 @@ static int run_modprobe(const struct options *options, const char *module_or_ali
 {
     char *argv[MAX_ARGUMENTS];
     const char *program_name;
+    bool direct_busybox;
     int argc = 0;
     pid_t pid;
     int status;
 
-    argv[argc++] = (char *)options->modprobe;
     program_name = strrchr(options->modprobe, '/');
     program_name = program_name ? program_name + 1 : options->modprobe;
-    if (strcmp(program_name, "busybox") == 0)
-        argv[argc++] = "modprobe";
+    direct_busybox = strcmp(program_name, "busybox") == 0;
+    argv[argc++] = direct_busybox ? (char *)"modprobe" : (char *)options->modprobe;
     argv[argc++] = (char *)module_or_alias;
     argv[argc] = NULL;
 
