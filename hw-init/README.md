@@ -24,21 +24,34 @@ Static linking requires a static libc development package in the build environme
 
 ## Module layout
 
-The default module root is `/`, so the active tree must be:
+The default module root is `/`. `hw-init` first looks for the active tree at
+`/modules/$(uname -r)` and falls back to `/lib/modules/$(uname -r)` when that
+path is absent:
 
 ```text
+/modules/$(uname -r)/
+# or
 /lib/modules/$(uname -r)/
 ```
 
 For an early vendor root, invoke with `--module-root /vendor`. `hw-init`
 enters that root with `chroot()` before executing `modprobe`, so BusyBox sees
-its normal compiled-in layout:
+its normal compiled-in layout. Within a custom root, `/modules` is preferred
+and `/lib/modules` is the fallback:
 
 ```text
+/vendor/modules/$(uname -r)/
+# or
 /vendor/lib/modules/$(uname -r)/
 ```
 
-The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` inside the selected root, for example with a symlink. The selected root must also contain the configured `modprobe` path. `modules.alias` is required for automatic modalias-to-module resolution; explicitly configured modules do not require an alias entry.
+The selected tree must be generated for the running kernel and include
+`modules.dep`, `modules.alias`, and related metadata. BusyBox must be built
+with a matching default modules directory (`/modules` or `/lib/modules`), or
+the selected location must be exposed through that compiled-in path. The
+selected root must also contain the configured `modprobe` path. `modules.alias`
+is required for automatic modalias-to-module resolution; explicitly configured
+modules do not require an alias entry.
 
 The invocation is compatible with BusyBox `modprobe` because it uses only:
 

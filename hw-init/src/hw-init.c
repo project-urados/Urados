@@ -95,7 +95,7 @@ static void usage(FILE *out, const char *program)
     fprintf(out,
         "usage: %s [OPTIONS]\n\n"
         "Initialize kernel hardware drivers and firmware.\n\n"
-        "  -m, --module-root DIR  root containing lib/modules (default /);\n"
+        "  -m, --module-root DIR  root containing modules or lib/modules (default /);\n"
         "                         BusyBox modprobe is run inside this root\n"
         "  -f, --firmware PATH    write firmware_class.path before loading modules\n"
         "  -p, --firmware-param FILE\n"
@@ -750,6 +750,7 @@ int main(int argc, char **argv)
     struct string_list aliases = {0};
     char release[sizeof(((struct utsname *)0)->release)];
     char module_directory[PATH_MAX];
+    char module_candidate[PATH_MAX];
     size_t scan_failures = 0;
     int result = 0;
 
@@ -764,13 +765,25 @@ int main(int argc, char **argv)
     }
     if (kernel_release(release, sizeof(release)) != 0)
         return 1;
-    if (snprintf(module_directory, sizeof(module_directory), "%s/lib/modules/%s",
-                 options.module_root, release) >= (int)sizeof(module_directory)) {
-        log_line("error", "module directory path is too long");
-        return 1;
-    }
-    if (path_is_directory(module_directory) != 0) {
-        log_line("error", "module tree is missing: %s", module_directory);
+    if (snprintf(module_candidate, sizeof(module_candidate), "%s/modules/%s",
+                 options.module_root, release) >= (int)sizeof(module_candidate) ||
+        path_is_directory(module_candidate) == 0) {
+        if (snprintf(module_directory, sizeof(module_directory), "%s", module_candidate) >=
+            (int)sizeof(module_directory)) {
+            log_line("error", "module directory path is too long");
+            return 1;
+        }
+    } else if (snprintf(module_candidate, sizeof(module_candidate), "%s/lib/modules/%s",
+                        options.module_root, release) >= (int)sizeof(module_candidate) ||
+               path_is_directory(module_candidate) == 0) {
+        if (snprintf(module_directory, sizeof(module_directory), "%s", module_candidate) >=
+            (int)sizeof(module_directory)) {
+            log_line("error", "module directory path is too long");
+            return 1;
+        }
+    } else {
+        log_line("error", "module tree is missing: %s/modules/%s or %s/lib/modules/%s",
+                 options.module_root, release, options.module_root, release);
         return 1;
     }
     if (read_config(options.config, &modules) != 0)

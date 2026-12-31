@@ -43,12 +43,15 @@ binaries, not a userland:
   STATIC=1`) is preferred for the same reason.
 - `hw-init` — a statically linked hardware initializer. It sets the firmware
   class path, loads configured boot-critical modules, scans sysfs `modalias`
-  entries, and invokes `/sbin/modprobe` for matching drivers. Its module tree
-  must be under `/lib/modules/$(uname -r)` and match the running kernel.
+  entries, and invokes `/sbin/modprobe` for matching drivers. By default it
+  prefers `/modules/$(uname -r)` and falls back to `/lib/modules/$(uname -r)`;
+  the selected tree must match the running kernel.
 - `/etc/hw-modules.conf` — required and optional early module policy installed
   with `hw-init`.
-- `/lib/modules/$(uname -r)` — trusted, kernel-matched modules plus kmod
-  metadata (`modules.dep`, `modules.alias`, and related files).
+- `/modules/$(uname -r)` or `/lib/modules/$(uname -r)` — trusted,
+  kernel-matched modules plus kmod metadata (`modules.dep`, `modules.alias`,
+  and related files). BusyBox's compiled-in modules directory must match the
+  selected location, or the location must be exposed through it.
 - `/firmware` — trusted early firmware. Set
   `firmware_class.path=/firmware` on the kernel command line for built-in
   drivers that request firmware before userspace starts.
