@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <getopt.h>
 #include <limits.h>
 #include <linux/netlink.h>
@@ -458,6 +459,52 @@ static int read_small_file(const char *path, char *buffer, size_t capacity)
     return count > 0 ? 0 : -1;
 }
 
+/*
+ * BusyBox modprobe has a smaller and build-time-dependent feature set than
+ * kmod. Resolve aliases here so that BusyBox receives a real module name and
+ * does not report built-in or unmapped aliases as missing modules.
+ *
+ * Return values:
+ *   0  alias resolved and module_name filled
+ *   1  no matching module alias
+ *  -1  modules.alias could not be read
+ */
+static int resolve_module_alias(const char *module_directory, const char *alias,
+                                char *module_name, size_t module_capacity)
+{
+    char path[PATH_MAX];
+    char line[MAX_ALIAS + NAME_MAX + 16];
+    FILE *file;
+    int result;
+
+    result = snprintf(path, sizeof(path), "%s/modules.alias", module_directory);
+    if (result < 0 || (size_t)result >= sizeof(path))
+        return -1;
+    file = fopen(path, "r");
+    if (!file)
+        return -1;
+    while (fgets(line, sizeof(line), file)) {
+        char pattern[MAX_ALIAS];
+        char module[NAME_MAX];
+        int fields;
+
+        fields = sscanf(line, "alias %4095s %255s", pattern, module);
+        if (fields != 2)
+            continue;
+        if (fnmatch(pattern, alias, 0) != 0)
+            continue;
+        if (strlen(module) >= module_capacity) {
+            fclose(file);
+            return -1;
+        }
+        strcpy(module_name, module);
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    return 1;
+}
+
 static int scan_tree(const struct options *options, const char *directory,
                      struct string_list *aliases,
                      size_t *failures)
@@ -530,14 +577,29 @@ static int load_configured_modules(const struct options *options,
     return failures ? -1 : 0;
 }
 
-static int load_aliases(const struct options *options, struct string_list *aliases,
-                        bool strict)
+static int load_aliases(const struct options *options, const char *module_directory,
+                        struct string_list *aliases, bool strict)
 {
     int failures = 0;
+    bool alias_file_error_logged = false;
     for (size_t i = 0; i < aliases->count; i++) {
+        char module_name[NAME_MAX];
         int result;
-        log_line("info", "loading driver for %s", aliases->items[i]);
-        result = run_modprobe(options, aliases->items[i]);
+
+        result = resolve_module_alias(module_directory, aliases->items[i],
+                                       module_name, sizeof(module_name));
+        if (result == 1)
+            continue;
+        if (result < 0) {
+            if (!alias_file_error_logged) {
+                log_line("warning", "cannot read %s/modules.alias; automatic module alias loading is unavailable",
+                         module_directory);
+                alias_file_error_logged = true;
+            }
+            continue;
+        }
+        log_line("info", "loading driver %s for %s", module_name, aliases->items[i]);
+        result = run_modprobe(options, module_name);
         if (result != 0)
             failures++;
     }
@@ -570,7 +632,7 @@ static int open_uevent_socket(void)
     return fd;
 }
 
-static int monitor_uevents(const struct options *options)
+static int monitor_uevents(const struct options *options, const char *module_directory)
 {
     char buffer[UDEV_BUFFER];
     int fd = open_uevent_socket();
@@ -617,8 +679,13 @@ static int monitor_uevents(const struct options *options)
                     }
                 }
                 if (alias && *alias) {
-                    log_line("info", "hotplug driver for %s", alias);
-                    (void)run_modprobe(options, alias);
+                    char module_name[NAME_MAX];
+                    int result = resolve_module_alias(module_directory, alias,
+                                                       module_name, sizeof(module_name));
+                    if (result == 0) {
+                        log_line("info", "hotplug driver %s for %s", module_name, alias);
+                        (void)run_modprobe(options, module_name);
+                    }
                 }
                 break;
             }
@@ -738,11 +805,11 @@ int main(int argc, char **argv)
         }
     }
     log_line("info", "discovered %zu unique hardware aliases", aliases.count);
-    if (load_aliases(&options, &aliases, options.strict_scan) != 0)
+    if (load_aliases(&options, module_directory, &aliases, options.strict_scan) != 0)
         goto fail;
     if (scan_failures)
         log_line("warning", "%zu sysfs scan entries could not be read", scan_failures);
-    if (options.monitor && monitor_uevents(&options) != 0)
+    if (options.monitor && monitor_uevents(&options, module_directory) != 0)
         goto fail;
     goto done;
 

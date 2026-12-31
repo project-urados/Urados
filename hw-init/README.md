@@ -38,7 +38,7 @@ its normal compiled-in layout:
 /vendor/lib/modules/$(uname -r)/
 ```
 
-The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` inside the selected root, for example with a symlink. The selected root must also contain the configured `modprobe` path.
+The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` inside the selected root, for example with a symlink. The selected root must also contain the configured `modprobe` path. `modules.alias` is required for automatic modalias-to-module resolution; explicitly configured modules do not require an alias entry.
 
 The invocation is compatible with BusyBox `modprobe` because it uses only:
 
@@ -74,9 +74,12 @@ Without `--sysfs-root`, the initial scan checks all of these namespaces when the
 
 The scanner only follows real directories and deliberately does not follow sysfs
 symlinks, preventing cycles and duplicate traversal. Hardware aliases are
-deduplicated before calling `modprobe`. This covers PCI, USB, platform, ACPI,
-virtio, block, network, input, sound, firmware-created, and less common bus
-devices that expose a kernel `modalias`.
+deduplicated, matched against `modules.alias`, and converted to real module
+names before calling `modprobe`. Aliases for built-in drivers or devices with
+no module are therefore skipped instead of producing misleading “module not
+found” warnings. This covers PCI, USB, platform, ACPI, virtio, block, network,
+input, sound, firmware-created, and less common bus devices that expose a
+kernel `modalias`.
 
 Use `--sysfs-root DIR` to restrict discovery to a test tree or a specific
 namespace.
