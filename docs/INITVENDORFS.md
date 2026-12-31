@@ -45,8 +45,8 @@ binaries, not a userland:
   class path, loads configured boot-critical modules, scans sysfs `modalias`
   entries, and invokes `/sbin/modprobe` for matching drivers. Its module tree
   must be under `/lib/modules/$(uname -r)` and match the running kernel.
-- `/urados/etc/urados/hw-modules.conf` — required and optional early module
-  policy installed with `hw-init`.
+- `/etc/hw-modules.conf` — required and optional early module policy installed
+  with `hw-init`.
 - `/lib/modules/$(uname -r)` — trusted, kernel-matched modules plus kmod
   metadata (`modules.dep`, `modules.alias`, and related files).
 - `/firmware` — trusted early firmware. Set
@@ -78,9 +78,11 @@ shows it:
    initializer needs `/sys` and `/dev`; the grower needs `/sys` to find disks
    and `/proc/mounts` to prove the data partition is not mounted yet.
 2. **Hardware initialization.** `hw-init` configures `/firmware`, loads
-   required vendor modules, and scans hardware aliases before root services
-   start. It uses the running kernel release dynamically rather than a fixed
-   module version.
+   required vendor modules, and scans hardware aliases from `/sys/devices`,
+   `/sys/bus`, `/sys/class`, `/sys/block`, `/sys/dev`, `/sys/firmware`, and
+   `/sys/kernel` before root services start. It uses the running kernel
+   release dynamically rather than a fixed module version. Missing namespaces
+   are skipped, aliases are deduplicated, and sysfs symlinks are not followed.
 3. **Grow.** `grow-ext4-early` runs while the data partition is still
    unmounted — the only moment a partition table and filesystem can both
    be resized safely. It exits 0 when growth finished or there was nothing

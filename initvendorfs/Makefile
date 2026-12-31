@@ -48,8 +48,8 @@ install: $(BIN) $(HWINIT_BIN)
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	install -m 0755 $(BIN) "$(DESTDIR)$(PREFIX)/bin/grow-ext4-early"
 	install -m 0755 $(HWINIT_BIN) "$(DESTDIR)$(PREFIX)/bin/hw-init"
-	install -d "$(DESTDIR)$(PREFIX)/etc/urados"
-	install -m 0644 $(HWINIT_CONFIG) "$(DESTDIR)$(PREFIX)/etc/urados/hw-modules.conf"
+	install -d "$(DESTDIR)/etc"
+	install -m 0644 $(HWINIT_CONFIG) "$(DESTDIR)/etc/hw-modules.conf"
 
 clean:
 	rm -rf build

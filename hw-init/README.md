@@ -1,6 +1,6 @@
 # hw-init
 
-`hw-init` is a small native early-boot hardware initializer for Urados. It configures the kernel firmware-class search path, loads explicitly configured boot-critical modules, scans sysfs `modalias` files, and invokes `/sbin/modprobe` for each discovered hardware alias. It can also monitor kernel uevents for devices added after the initial scan.
+`hw-init` is a small native early-boot hardware initializer for Urados. It configures the kernel firmware-class search path, loads explicitly configured boot-critical modules, discovers hardware from multiple sysfs namespaces, and invokes `/sbin/modprobe` for each discovered hardware alias. It can also monitor kernel uevents for devices added after the initial scan.
 
 The program intentionally delegates dependency resolution, aliases, soft dependencies, and module verification to `modprobe`/kmod. It does not attempt to load every `.ko` file blindly.
 
@@ -38,6 +38,37 @@ For an early vendor root, invoke with `--module-root /vendor`; kmod will then us
 
 The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` or provide an appropriate kmod layout.
 
+## Configuration and hardware discovery
+
+The default module policy is:
+
+```text
+/etc/hw-modules.conf
+```
+
+Override it with `--config FILE`. If the policy file is absent, `hw-init` still performs automatic hardware discovery.
+
+Without `--sysfs-root`, the initial scan checks all of these namespaces when they exist:
+
+```text
+/sys/devices
+/sys/bus
+/sys/class
+/sys/block
+/sys/dev
+/sys/firmware
+/sys/kernel
+```
+
+The scanner only follows real directories and deliberately does not follow sysfs
+symlinks, preventing cycles and duplicate traversal. Hardware aliases are
+deduplicated before calling `modprobe`. This covers PCI, USB, platform, ACPI,
+virtio, block, network, input, sound, firmware-created, and less common bus
+devices that expose a kernel `modalias`.
+
+Use `--sysfs-root DIR` to restrict discovery to a test tree or a specific
+namespace.
+
 ## Firmware
 
 Built-in drivers can request firmware before userspace starts. For that case, set the kernel command line to include:
@@ -62,7 +93,7 @@ Initial scan from a vendor root:
 /vendor/bin/hw-init \
   --module-root /vendor \
   --firmware /firmware \
-  --config /vendor/etc/urados/hw-modules.conf
+  --config /etc/hw-modules.conf
 ```
 
 Initial scan followed by hotplug monitoring:
@@ -71,6 +102,7 @@ Initial scan followed by hotplug monitoring:
 /vendor/bin/hw-init \
   --module-root /vendor \
   --firmware /firmware \
+  --config /etc/hw-modules.conf \
   --monitor
 ```
 

@@ -33,7 +33,7 @@ mount NONE /dev type=devtmpfs opts=nosuid,noexec
 exec -- /urados/bin/hw-init \
   --module-root / \
   --firmware /firmware \
-  --config /urados/etc/urados/hw-modules.conf
+  --config /etc/hw-modules.conf
 
 # Grow first, mount second. No --device: the grower finds the data
 # partition by PARTLABEL=data, then by filesystem UUID, and decides itself

@@ -24,14 +24,23 @@
 #define HW_VERSION "0.1.0"
 #define DEFAULT_MODULE_ROOT "/"
 #define DEFAULT_FIRMWARE_PARAM "/sys/module/firmware_class/parameters/path"
-#define DEFAULT_SYSFS_ROOT "/sys/devices"
 #define DEFAULT_MODPROBE "/sbin/modprobe"
-#define DEFAULT_CONFIG "/urados/etc/urados/hw-modules.conf"
+#define DEFAULT_CONFIG "/etc/hw-modules.conf"
 #define MAX_CONFIG_LINE 4096
 #define MAX_ALIAS 4096
 #define MAX_FW_PATH 255
 #define MAX_ARGUMENTS 16
 #define UDEV_BUFFER 65536
+
+static const char *const default_scan_roots[] = {
+    "/sys/devices",  /* physical device hierarchy */
+    "/sys/bus",      /* bus views and less common bus types */
+    "/sys/class",    /* class devices */
+    "/sys/block",    /* block devices */
+    "/sys/dev",      /* device-number views */
+    "/sys/firmware", /* firmware/platform-created devices */
+    "/sys/kernel",   /* kernel-created hardware interfaces */
+};
 
 struct options {
     const char *module_root;
@@ -89,7 +98,9 @@ static void usage(FILE *out, const char *program)
         "  -f, --firmware PATH    write firmware_class.path before loading modules\n"
         "  -p, --firmware-param FILE\n"
         "                         firmware_class.path parameter (default %s)\n"
-        "  -s, --sysfs-root DIR   hardware tree to scan (default %s)\n"
+        "  -s, --sysfs-root DIR   one hardware tree to scan (default: all of:\n"
+        "                         /sys/devices, /sys/bus, /sys/class,\n"
+        "                         /sys/block, /sys/dev, /sys/firmware, /sys/kernel)\n"
         "  -M, --modprobe FILE    modprobe executable (default %s)\n"
         "  -c, --config FILE      required/optional module configuration\n"
         "                         (default %s; missing is allowed)\n"
@@ -99,7 +110,7 @@ static void usage(FILE *out, const char *program)
         "  -V, --version          print version\n"
         "  -h, --help             show this help\n\n"
         "Configuration lines use: required MODULE or optional MODULE.\n",
-        program, DEFAULT_FIRMWARE_PARAM, DEFAULT_SYSFS_ROOT, DEFAULT_MODPROBE,
+        program, DEFAULT_FIRMWARE_PARAM, DEFAULT_MODPROBE,
         DEFAULT_CONFIG);
 }
 
@@ -439,8 +450,8 @@ static int read_small_file(const char *path, char *buffer, size_t capacity)
     return count > 0 ? 0 : -1;
 }
 
-static int scan_tree(const struct options *options, const char *release,
-                     const char *directory, struct string_list *aliases,
+static int scan_tree(const struct options *options, const char *directory,
+                     struct string_list *aliases,
                      size_t *failures)
 {
     DIR *dir;
@@ -471,7 +482,7 @@ static int scan_tree(const struct options *options, const char *release,
         if (S_ISLNK(st.st_mode))
             continue;
         if (S_ISDIR(st.st_mode)) {
-            if (scan_tree(options, release, path, aliases, failures) != 0) {
+            if (scan_tree(options, path, aliases, failures) != 0) {
                 closedir(dir);
                 return -1;
             }
@@ -657,7 +668,7 @@ int main(int argc, char **argv)
     struct options options = {
         .module_root = DEFAULT_MODULE_ROOT,
         .firmware_param = DEFAULT_FIRMWARE_PARAM,
-        .sysfs_root = DEFAULT_SYSFS_ROOT,
+        .sysfs_root = NULL,
         .modprobe = DEFAULT_MODPROBE,
         .config = DEFAULT_CONFIG,
     };
@@ -675,10 +686,6 @@ int main(int argc, char **argv)
         return 2;
     if (path_is_directory(options.module_root) != 0) {
         log_line("error", "module root is not a directory: %s", options.module_root);
-        return 1;
-    }
-    if (path_is_directory(options.sysfs_root) != 0) {
-        log_line("error", "sysfs root is not a directory: %s", options.sysfs_root);
         return 1;
     }
     if (kernel_release(release, sizeof(release)) != 0)
@@ -702,8 +709,27 @@ int main(int argc, char **argv)
         goto done;
     if (load_configured_modules(&options, release, &modules) != 0)
         goto fail;
-    if (scan_tree(&options, release, options.sysfs_root, &aliases, &scan_failures) != 0)
-        goto fail;
+    if (options.sysfs_root) {
+        if (path_is_directory(options.sysfs_root) != 0) {
+            log_line("error", "sysfs root is not a directory: %s", options.sysfs_root);
+            goto fail;
+        }
+        if (scan_tree(&options, options.sysfs_root, &aliases, &scan_failures) != 0)
+            goto fail;
+    } else {
+        size_t available_roots = 0;
+        for (size_t i = 0; i < sizeof(default_scan_roots) / sizeof(default_scan_roots[0]); i++) {
+            if (path_is_directory(default_scan_roots[i]) != 0)
+                continue;
+            available_roots++;
+            if (scan_tree(&options, default_scan_roots[i], &aliases, &scan_failures) != 0)
+                goto fail;
+        }
+        if (available_roots == 0) {
+            log_line("error", "no standard sysfs hardware namespaces are available");
+            goto fail;
+        }
+    }
     log_line("info", "discovered %zu unique hardware aliases", aliases.count);
     if (load_aliases(&options, release, &aliases, options.strict_scan) != 0)
         goto fail;
