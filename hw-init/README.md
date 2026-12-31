@@ -1,0 +1,81 @@
+# hw-init
+
+`hw-init` is a small native early-boot hardware initializer for Urados. It configures the kernel firmware-class search path, loads explicitly configured boot-critical modules, scans sysfs `modalias` files, and invokes `/sbin/modprobe` for each discovered hardware alias. It can also monitor kernel uevents for devices added after the initial scan.
+
+The program intentionally delegates dependency resolution, aliases, soft dependencies, and module verification to `modprobe`/kmod. It does not attempt to load every `.ko` file blindly.
+
+## Build
+
+Build a dynamically linked development binary:
+
+```sh
+make -C hw-init
+```
+
+Build a standalone statically linked binary suitable for a minimal initvendorfs image:
+
+```sh
+make -C hw-init clean
+make -C hw-init STATIC=1
+file hw-init/hw-init
+```
+
+Static linking requires a static libc development package in the build environment. The binary still requires a compatible `/sbin/modprobe` at runtime; `modprobe` is intentionally executed as a separate process so its kmod configuration and module metadata remain authoritative.
+
+## Module layout
+
+The default module root is `/`, so the active tree must be:
+
+```text
+/lib/modules/$(uname -r)/
+```
+
+For an early vendor root, invoke with `--module-root /vendor`; kmod will then use:
+
+```text
+/vendor/lib/modules/$(uname -r)/
+```
+
+The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` or provide an appropriate kmod layout.
+
+## Firmware
+
+Built-in drivers can request firmware before userspace starts. For that case, set the kernel command line to include:
+
+```text
+firmware_class.path=/firmware
+```
+
+For modules loaded by `hw-init`, the path can be written through sysfs:
+
+```sh
+hw-init --firmware /firmware
+```
+
+The firmware directory must already be mounted and visible when the program runs. A later `sys-fw-manager` invocation can add mutable post-root firmware directories.
+
+## Examples
+
+Initial scan from a vendor root:
+
+```sh
+/vendor/bin/hw-init \
+  --module-root /vendor \
+  --firmware /firmware \
+  --config /vendor/etc/urados/hw-modules.conf
+```
+
+Initial scan followed by hotplug monitoring:
+
+```sh
+/vendor/bin/hw-init \
+  --module-root /vendor \
+  --firmware /firmware \
+  --monitor
+```
+
+Use `--check` to validate the kernel release, module tree, firmware directory, and configuration without invoking `modprobe`.
+
+## Exit status
+
+`0` means initialization completed successfully. Required module failures, invalid paths, firmware-path failures, or strict scan failures return `1`. Command-line errors return `2`. Optional modules and aliases without a matching driver are logged and do not fail normal boot.

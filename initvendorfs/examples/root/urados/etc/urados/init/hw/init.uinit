@@ -5,8 +5,9 @@
 # Order matters:
 #   1. virtual filesystems the grower needs (/sys to find the disk,
 #      /proc to check nothing is mounted yet, /dev for device nodes)
-#   2. grow the data partition + ext4 filesystem (still unmounted)
-#   3. only then mount /data and hand over to the root's own init units
+#   2. initialize boot hardware from the trusted vendor module tree
+#   3. grow the data partition + ext4 filesystem (still unmounted)
+#   4. only then mount /data and hand over to the root's own init units
 #
 # The grower is run with `exec`, not `optional exec`: if growth fails
 # partway (for example the kernel could not reread the table), booting on
@@ -20,6 +21,19 @@ log initvendorfs: early boot from vendor partition
 mount NONE /proc type=proc opts=nosuid,nodev,noexec
 mount NONE /sys type=sysfs opts=nosuid,nodev,noexec
 mount NONE /dev type=devtmpfs opts=nosuid,noexec
+
+# Firmware must be available at /firmware before this step. Built-in drivers
+# that request firmware during kernel initialization additionally need the
+# kernel command line: firmware_class.path=/firmware.
+#
+# --module-root / makes kmod use /lib/modules/$(uname -r). The vendor image
+# must contain the matching tree, modules.dep, modules.alias, and modprobe.
+# This is deliberately strict: a required module failure stops this unit
+# instead of starting the system without its trusted early hardware setup.
+exec -- /urados/bin/hw-init \
+  --module-root / \
+  --firmware /firmware \
+  --config /urados/etc/urados/hw-modules.conf
 
 # Grow first, mount second. No --device: the grower finds the data
 # partition by PARTLABEL=data, then by filesystem UUID, and decides itself

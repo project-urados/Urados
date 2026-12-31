@@ -12,6 +12,7 @@
 #                     and (unless WITHOUT_LIBNL_SCAN=1) uinit-wlan-scan
 #   make grow-data    build the UUID-guarded ext4 partition growth utility
 #   make initvendorfs build the early-boot vendor grower (grow-ext4-early)
+#   make hw-init     build the early-boot hardware and firmware initializer
 #   make uinit STATIC_LIB=blkid
 #                     statically link Uinit's blkid library and dependencies
 #   make test         build, then run the end-to-end suite (needs passwordless
@@ -32,9 +33,10 @@ SYSFW   = sys-fw-manager
 NETWORK = network
 PYAPP   = pyapp
 VENDOR  = initvendorfs
+HWINIT  = hw-init
 TOOLS   = urpkg urdev
 
-all: pkg_mgr uinit usysctl sys-fw-manager network pyapp grow-data initvendorfs
+all: pkg_mgr uinit usysctl sys-fw-manager network pyapp grow-data initvendorfs hw-init
 
 pkg_mgr:
 	$(MAKE) -C $(PKG_MGR) all
@@ -60,7 +62,10 @@ grow-data:
 initvendorfs:
 	$(MAKE) -C $(VENDOR) all
 
-test: pkg_mgr usysctl sys-fw-manager network pyapp grow-data initvendorfs
+hw-init:
+	$(MAKE) -C $(HWINIT) all
+
+test: pkg_mgr usysctl sys-fw-manager network pyapp grow-data initvendorfs hw-init
 	$(MAKE) -C $(PKG_MGR) test
 	$(MAKE) -C $(USYSCTL) test
 	$(MAKE) -C $(SYSFW) test
@@ -68,7 +73,7 @@ test: pkg_mgr usysctl sys-fw-manager network pyapp grow-data initvendorfs
 	$(MAKE) -C $(PYAPP) test
 	$(MAKE) -C $(VENDOR) test
 
-install: pkg_mgr usysctl sys-fw-manager network pyapp grow-data initvendorfs
+install: pkg_mgr usysctl sys-fw-manager network pyapp grow-data initvendorfs hw-init
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	for t in $(TOOLS); do \
 		install -m 0755 "$(PKG_MGR)/build/$$t" "$(DESTDIR)$(PREFIX)/bin/$$t" || exit 1; \
@@ -76,6 +81,7 @@ install: pkg_mgr usysctl sys-fw-manager network pyapp grow-data initvendorfs
 	install -m 0755 "$(PYAPP)/build/pyappc" "$(DESTDIR)$(PREFIX)/bin/pyappc"
 	install -m 0755 "$(USYSCTL)/build/usysctl" "$(DESTDIR)$(PREFIX)/bin/usysctl"
 	install -m 0755 "$(SYSFW)/build/sys-fw-manager" "$(DESTDIR)$(PREFIX)/bin/sys-fw-manager"
+	install -m 0755 "$(HWINIT)/hw-init" "$(DESTDIR)$(PREFIX)/bin/hw-init"
 	install -m 0755 "$(NETWORK)/build/uinit-netd" "$(DESTDIR)$(PREFIX)/bin/uinit-netd"
 	install -m 0755 "$(NETWORK)/build/uinit-resolved" "$(DESTDIR)$(PREFIX)/bin/uinit-resolved"
 	install -m 0755 "$(VENDOR)/build/grow-ext4-early" "$(DESTDIR)$(PREFIX)/bin/grow-ext4-early"
@@ -101,5 +107,6 @@ clean:
 	$(MAKE) -C $(SYSFW) clean
 	$(MAKE) -C $(NETWORK) clean
 	$(MAKE) -C $(VENDOR) clean
+	$(MAKE) -C $(HWINIT) clean
 
-.PHONY: all pkg_mgr pyapp uinit usysctl sys-fw-manager network grow-data initvendorfs test install clean
+.PHONY: all pkg_mgr pyapp uinit usysctl sys-fw-manager network grow-data initvendorfs hw-init test install clean

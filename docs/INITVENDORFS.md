@@ -21,7 +21,7 @@ A Urados device carries, in order:
 
 | Partition | Contents | Mounted |
 | --- | --- | --- |
-| vendor (RO) | uinit (PID 1), `grow-ext4-early`, `resize2fs`, the vendor entry unit | `/vendor`, read-only, for the whole boot |
+| vendor (RO) | uinit (PID 1), `grow-ext4-early`, static `hw-init`, `modprobe`, trusted modules/firmware, the vendor entry unit | `/vendor`, read-only, for the whole boot |
 | system (RO) | the real root filesystem (`/urados/...` units, binaries, libraries) | `/` (or the root uinit is pointed at) |
 | data (RW) | `/data`: app homes, `/data/app_progs`, package state | `/data`, after growth |
 
@@ -41,6 +41,19 @@ binaries, not a userland:
   early boot cannot fail on a missing library.
 - `grow-ext4-early` — the growth step below. Static (`make -C initvendorfs
   STATIC=1`) is preferred for the same reason.
+- `hw-init` — a statically linked hardware initializer. It sets the firmware
+  class path, loads configured boot-critical modules, scans sysfs `modalias`
+  entries, and invokes `/sbin/modprobe` for matching drivers. Its module tree
+  must be under `/lib/modules/$(uname -r)` and match the running kernel.
+- `/urados/etc/urados/hw-modules.conf` — required and optional early module
+  policy installed with `hw-init`.
+- `/lib/modules/$(uname -r)` — trusted, kernel-matched modules plus kmod
+  metadata (`modules.dep`, `modules.alias`, and related files).
+- `/firmware` — trusted early firmware. Set
+  `firmware_class.path=/firmware` on the kernel command line for built-in
+  drivers that request firmware before userspace starts.
+- `/sbin/modprobe` — a kmod-compatible executable available before the real
+  root is mounted. `hw-init` is static, but it executes `modprobe` separately.
 - `resize2fs` — the one external program the grower execs, by absolute path
   (`/sbin/resize2fs`, falling back to `/usr/sbin/resize2fs`). Ship e2fsprogs'
   `resize2fs` with its shared libraries, or build the whole vendor tree
@@ -61,16 +74,20 @@ PID 1 reads the vendor entry unit first. The order is strict, and the
 example in `initvendorfs/examples/root/urados/etc/urados/init/hw/init.uinit`
 shows it:
 
-1. **Virtual filesystems.** `/proc`, `/sys`, `/dev` (devtmpfs). The grower
-   needs `/sys` to find disks and `/proc/mounts` to prove the data
-   partition is not mounted yet.
-2. **Grow.** `grow-ext4-early` runs while the data partition is still
+1. **Virtual filesystems.** `/proc`, `/sys`, `/dev` (devtmpfs). The hardware
+   initializer needs `/sys` and `/dev`; the grower needs `/sys` to find disks
+   and `/proc/mounts` to prove the data partition is not mounted yet.
+2. **Hardware initialization.** `hw-init` configures `/firmware`, loads
+   required vendor modules, and scans hardware aliases before root services
+   start. It uses the running kernel release dynamically rather than a fixed
+   module version.
+3. **Grow.** `grow-ext4-early` runs while the data partition is still
    unmounted — the only moment a partition table and filesystem can both
    be resized safely. It exits 0 when growth finished or there was nothing
    to do, and 1 when a step failed partway (see recovery below).
-3. **Mount `/data`.** Only now is the data partition mounted, at its
+4. **Mount `/data`.** Only now is the data partition mounted, at its
    (possibly just enlarged) size, by the same UUID the grower guarded on.
-4. **Handover.** The vendor unit `run`s the real root's entry unit
+5. **Handover.** The vendor unit `run`s the real root's entry unit
    (`/urados/etc/urados/init/hw/init.uinit` on the system partition; the
    staged example in `initvendorfs/examples/` runs a local stand-in,
    `units/handover.uinit`, so the tree validates without a second
@@ -174,7 +191,7 @@ covers using the same grower by hand with `--check` previews.
 ## Building and testing
 
 ```sh
-make -C initvendorfs STATIC=1   # vendor binary
+make -C initvendorfs STATIC=1   # grower and static hw-init vendor binaries
 make -C initvendorfs test       # loop-device tests: GPT/MBR grow, blocked,
                                 # resume-after-interruption, guards, discovery
 make -C init check-example      # the shipped root example still parses
