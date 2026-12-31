@@ -94,7 +94,8 @@ static void usage(FILE *out, const char *program)
     fprintf(out,
         "usage: %s [OPTIONS]\n\n"
         "Initialize kernel hardware drivers and firmware.\n\n"
-        "  -m, --module-root DIR  modprobe root containing lib/modules (default /)\n"
+        "  -m, --module-root DIR  root containing lib/modules (default /);\n"
+        "                         BusyBox modprobe is run inside this root\n"
         "  -f, --firmware PATH    write firmware_class.path before loading modules\n"
         "  -p, --firmware-param FILE\n"
         "                         firmware_class.path parameter (default %s)\n"
@@ -381,19 +382,19 @@ static int write_firmware_path(const struct options *options)
     return 0;
 }
 
-static int run_modprobe(const struct options *options, const char *release,
-                        const char *module_or_alias)
+static int run_modprobe(const struct options *options, const char *module_or_alias)
 {
     char *argv[MAX_ARGUMENTS];
+    const char *program_name;
     int argc = 0;
     pid_t pid;
     int status;
 
     argv[argc++] = (char *)options->modprobe;
-    argv[argc++] = "-d";
-    argv[argc++] = (char *)options->module_root;
-    argv[argc++] = "-S";
-    argv[argc++] = (char *)release;
+    program_name = strrchr(options->modprobe, '/');
+    program_name = program_name ? program_name + 1 : options->modprobe;
+    if (strcmp(program_name, "busybox") == 0)
+        argv[argc++] = "modprobe";
     argv[argc++] = (char *)module_or_alias;
     argv[argc] = NULL;
 
@@ -407,6 +408,13 @@ static int run_modprobe(const struct options *options, const char *release,
         if (nullfd >= 0) {
             dup2(nullfd, STDIN_FILENO);
             close(nullfd);
+        }
+        if (strcmp(options->module_root, "/") != 0) {
+            if (chroot(options->module_root) != 0 || chdir("/") != 0) {
+                dprintf(STDERR_FILENO, "hw-init: cannot enter module root %s: %s\n",
+                        options->module_root, strerror(errno));
+                _exit(126);
+            }
         }
         execv(options->modprobe, argv);
         dprintf(STDERR_FILENO, "hw-init: cannot exec %s: %s\n",
@@ -506,7 +514,6 @@ static int scan_tree(const struct options *options, const char *directory,
 }
 
 static int load_configured_modules(const struct options *options,
-                                   const char *release,
                                    const struct module_list *modules)
 {
     int failures = 0;
@@ -516,21 +523,21 @@ static int load_configured_modules(const struct options *options,
 
         log_line("info", "loading %s module %s",
                  request->required ? "required" : "optional", request->name);
-        result = run_modprobe(options, release, request->name);
+        result = run_modprobe(options, request->name);
         if (result != 0 && request->required)
             failures++;
     }
     return failures ? -1 : 0;
 }
 
-static int load_aliases(const struct options *options, const char *release,
-                        struct string_list *aliases, bool strict)
+static int load_aliases(const struct options *options, struct string_list *aliases,
+                        bool strict)
 {
     int failures = 0;
     for (size_t i = 0; i < aliases->count; i++) {
         int result;
         log_line("info", "loading driver for %s", aliases->items[i]);
-        result = run_modprobe(options, release, aliases->items[i]);
+        result = run_modprobe(options, aliases->items[i]);
         if (result != 0)
             failures++;
     }
@@ -563,7 +570,7 @@ static int open_uevent_socket(void)
     return fd;
 }
 
-static int monitor_uevents(const struct options *options, const char *release)
+static int monitor_uevents(const struct options *options)
 {
     char buffer[UDEV_BUFFER];
     int fd = open_uevent_socket();
@@ -611,7 +618,7 @@ static int monitor_uevents(const struct options *options, const char *release)
                 }
                 if (alias && *alias) {
                     log_line("info", "hotplug driver for %s", alias);
-                    (void)run_modprobe(options, release, alias);
+                    (void)run_modprobe(options, alias);
                 }
                 break;
             }
@@ -707,7 +714,7 @@ int main(int argc, char **argv)
     log_line("info", "kernel release %s; module tree %s", release, module_directory);
     if (options.check_only)
         goto done;
-    if (load_configured_modules(&options, release, &modules) != 0)
+    if (load_configured_modules(&options, &modules) != 0)
         goto fail;
     if (options.sysfs_root) {
         if (path_is_directory(options.sysfs_root) != 0) {
@@ -731,11 +738,11 @@ int main(int argc, char **argv)
         }
     }
     log_line("info", "discovered %zu unique hardware aliases", aliases.count);
-    if (load_aliases(&options, release, &aliases, options.strict_scan) != 0)
+    if (load_aliases(&options, &aliases, options.strict_scan) != 0)
         goto fail;
     if (scan_failures)
         log_line("warning", "%zu sysfs scan entries could not be read", scan_failures);
-    if (options.monitor && monitor_uevents(&options, release) != 0)
+    if (options.monitor && monitor_uevents(&options) != 0)
         goto fail;
     goto done;
 

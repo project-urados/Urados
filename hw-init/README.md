@@ -20,7 +20,7 @@ make -C hw-init STATIC=1
 file hw-init/hw-init
 ```
 
-Static linking requires a static libc development package in the build environment. The binary still requires a compatible `/sbin/modprobe` at runtime; `modprobe` is intentionally executed as a separate process so its kmod configuration and module metadata remain authoritative.
+Static linking requires a static libc development package in the build environment. The binary still requires a compatible `/sbin/modprobe` at runtime; `modprobe` is intentionally executed as a separate process so its module configuration and metadata remain authoritative.
 
 ## Module layout
 
@@ -30,13 +30,25 @@ The default module root is `/`, so the active tree must be:
 /lib/modules/$(uname -r)/
 ```
 
-For an early vendor root, invoke with `--module-root /vendor`; kmod will then use:
+For an early vendor root, invoke with `--module-root /vendor`. `hw-init`
+enters that root with `chroot()` before executing `modprobe`, so BusyBox sees
+its normal compiled-in layout:
 
 ```text
 /vendor/lib/modules/$(uname -r)/
 ```
 
-The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` or provide an appropriate kmod layout.
+The tree must be generated for the running kernel and include `modules.dep`, `modules.alias`, and related metadata. If the image stores modules physically below `/modules`, expose them at `/lib/modules` inside the selected root, for example with a symlink. The selected root must also contain the configured `modprobe` path.
+
+The invocation is compatible with BusyBox `modprobe` because it uses only:
+
+```text
+modprobe MODULE_OR_MODALIAS
+```
+
+It does not pass kmod-only `-d` or `-S` options. If `--modprobe` points
+directly to a BusyBox binary, such as `/bin/busybox`, `hw-init` invokes it as
+the `modprobe` applet. A normal `/sbin/modprobe` BusyBox symlink works too.
 
 ## Configuration and hardware discovery
 

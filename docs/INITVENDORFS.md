@@ -52,8 +52,10 @@ binaries, not a userland:
 - `/firmware` — trusted early firmware. Set
   `firmware_class.path=/firmware` on the kernel command line for built-in
   drivers that request firmware before userspace starts.
-- `/sbin/modprobe` — a kmod-compatible executable available before the real
-  root is mounted. `hw-init` is static, but it executes `modprobe` separately.
+- `/sbin/modprobe` — a BusyBox or kmod-compatible executable available before
+  the real root is mounted. `hw-init` is static, but it executes `modprobe`
+  separately. For a non-`/` module root, `hw-init` chroots before invoking it,
+  so the module root must contain the configured modprobe path.
 - `resize2fs` — the one external program the grower execs, by absolute path
   (`/sbin/resize2fs`, falling back to `/usr/sbin/resize2fs`). Ship e2fsprogs'
   `resize2fs` with its shared libraries, or build the whole vendor tree
@@ -83,6 +85,8 @@ shows it:
    `/sys/kernel` before root services start. It uses the running kernel
    release dynamically rather than a fixed module version. Missing namespaces
    are skipped, aliases are deduplicated, and sysfs symlinks are not followed.
+   The invocation uses the portable `modprobe MODULE` form rather than
+   kmod-only `-d` or `-S` options, so BusyBox modprobe is supported.
 3. **Grow.** `grow-ext4-early` runs while the data partition is still
    unmounted — the only moment a partition table and filesystem can both
    be resized safely. It exits 0 when growth finished or there was nothing

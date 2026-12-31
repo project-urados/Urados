@@ -26,8 +26,9 @@ mount NONE /dev type=devtmpfs opts=nosuid,noexec
 # that request firmware during kernel initialization additionally need the
 # kernel command line: firmware_class.path=/firmware.
 #
-# --module-root / makes kmod use /lib/modules/$(uname -r). The vendor image
-# must contain the matching tree, modules.dep, modules.alias, and modprobe.
+# --module-root / makes BusyBox or kmod modprobe use /lib/modules/$(uname -r).
+# The vendor image must contain the matching tree, modules.dep, modules.alias,
+# and modprobe. Non-root module roots are entered with chroot() by hw-init.
 # This is deliberately strict: a required module failure stops this unit
 # instead of starting the system without its trusted early hardware setup.
 exec -- /urados/bin/hw-init \
